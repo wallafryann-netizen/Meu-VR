@@ -1,0 +1,20 @@
+name: MeuVR
+options:
+  bundleIdPrefix: com.wc
+targets:
+  MeuVR:
+    type: application
+    platform: iOS
+    scheme: {}
+    deploymentTarget: "16.0"
+    sources: [App.swift]
+    settings:
+      SWIFT_VERSION: "5.0"
+      TARGETED_DEVICE_FAMILY: "1"
+      GENERATE_INFOPLIST_FILE: YES
+      CURRENT_PROJECT_VERSION: "1"
+      MARKETING_VERSION: "1.0"
+      INFOPLIST_KEY_NSCameraUsageDescription: "A camera mostra o ambiente em realidade mista."
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationLandscapeRight
+      INFOPLIST_KEY_UIRequiresFullScreen: YES
