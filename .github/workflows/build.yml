@@ -2,7 +2,7 @@ name: Gerar IPA
 on: [push, workflow_dispatch]
 jobs:
   ipa:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen
