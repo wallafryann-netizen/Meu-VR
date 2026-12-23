@@ -1,0 +1,18 @@
+name: Gerar IPA
+on: [push, workflow_dispatch]
+jobs:
+  ipa:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: xcodebuild -project MeuVR.xcodeproj -scheme MeuVR -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - run: |
+          mkdir Payload
+          cp -r build/Build/Products/Release-iphoneos/MeuVR.app Payload/
+          zip -r MeuVR.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeuVR
+          path: MeuVR.ipa
