@@ -53,13 +53,33 @@ func key(_ title: String, _ name: String, _ w: CGFloat, _ x: Float, _ y: Float, 
     return n
 }
 
-final class Screen {
-    let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
+    let web: WKWebView = {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        // toca no botão "pular anúncio" quando ele aparecer
+        let skip = "setInterval(function(){var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click()},800)"
+        cfg.userContentController.addUserScript(WKUserScript(source: skip, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500), configuration: cfg)
+        let hosts = ["doubleclick\\.net", "googlesyndication\\.com", "googleadservices\\.com", "adservice\\.google", "youtube\\.com/pagead", "youtube\\.com/api/stats/ads", "amazon-adsystem\\.com", "adnxs\\.com", "taboola\\.com", "outbrain\\.com", "criteo\\.com"]
+        var rules: [[String: Any]] = hosts.map { ["trigger": ["url-filter": $0], "action": ["type": "block"]] }
+        rules.append(["trigger": ["url-filter": ".*"], "action": ["type": "css-display-none", "selector": ".adsbygoogle, ins.adsbygoogle, #tads, ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, ytm-companion-ad-renderer, ytd-ad-slot-renderer"]])
+        if let data = try? JSONSerialization.data(withJSONObject: rules), let json = String(data: data, encoding: .utf8) {
+            WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "ads", encodedContentRuleList: json) { list, _ in
+                if let list = list { view.configuration.userContentController.add(list) }
+            }
+        }
+        return view
+    }()
     let node = SCNNode()
     let page = panel(1.12, 0.7, UIColor.black, "web")
     var busy = false
     var pinned = false
-    init() {
+    override init() {
+        super.init()
+        web.navigationDelegate = self
+        web.uiDelegate = self
         node.addChildNode(page)
         node.addChildNode(key("segure para mover", "bar", 0.5, 0, 0.405))
         node.addChildNode(key("Parede", "Parede", 0.17, -0.38, 0.405))
@@ -68,12 +88,24 @@ final class Screen {
     func load(_ s: String) {
         if let u = URL(string: s) { web.load(URLRequest(url: u)) }
     }
+    // links e vídeos ficam no app, sem abrir o YouTube ou outros apps
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        let scheme = navigationAction.request.url?.scheme ?? ""
+        if !["http", "https", "about", "blob", "data"].contains(scheme) { return .cancel }
+        // "permitir sem abrir o app correspondente"
+        return WKNavigationActionPolicy(rawValue: WKNavigationActionPolicy.allow.rawValue + 2) ?? .allow
+    }
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        webView.load(navigationAction.request)
+        return nil
+    }
     func js(_ s: String) { web.evaluateJavaScript(s) }
     func refresh() {
         if busy { return }
         busy = true
         let c = WKSnapshotConfiguration()
         c.afterScreenUpdates = false
+        c.snapshotWidth = 427
         web.takeSnapshot(with: c) { [weak self] img, _ in
             if let img = img { self?.page.geometry?.firstMaterial?.diffuse.contents = img }
             self?.busy = false
@@ -146,6 +178,8 @@ class VRController: UIViewController {
         }
         view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap(_:))))
         view.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(hold(_:))))
+        left.antialiasingMode = .none
+        right.antialiasingMode = .none
         buildMenus()
         dock.scale = SCNVector3(0.75, 0.75, 0.75)
         addScreen()
@@ -312,6 +346,7 @@ class VRController: UIViewController {
     }
 
     func side(_ s: Screen, _ x: Float) {
+        s.node.simdScale = simd_float3(repeating: 1)
         place(s.node, x, 0.08, 1.4)
         face(s)
     }
@@ -453,7 +488,7 @@ class VRController: UIViewController {
 
     func stick(_ s: Screen, _ p: CGPoint) {
         guard let pov = left.pointOfView else { return }
-        let kinds: [ARRaycastQuery.Target] = [.existingPlaneGeometry, .existingPlaneInfinite, .estimatedPlane]
+        let kinds: [ARRaycastQuery.Target] = [.existingPlaneGeometry, .estimatedPlane]
         for kind in kinds {
             if let q = left.raycastQuery(from: p, allowing: kind, alignment: .vertical),
                let r = left.session.raycast(q).first {
@@ -461,9 +496,14 @@ class VRController: UIViewController {
                 var n = simd_normalize(simd_float3(m.columns.1.x, 0, m.columns.1.z))
                 let pos = simd_float3(m.columns.3.x, m.columns.3.y, m.columns.3.z)
                 if simd_dot(n, pov.simdWorldPosition - pos) < 0 { n = -n }
+                // recusa paredes longe ou perto demais; ao longe, a tela cresce para continuar legível
+                let dist = simd_distance(pos, pov.simdWorldPosition)
+                if dist < 0.6 || dist > 3.5 { continue }
+                let size = min(max(dist / 1.4, 1), 1.8)
                 SCNTransaction.begin()
                 SCNTransaction.animationDuration = 0.35
                 s.node.simdPosition = pos + n * 0.03
+                s.node.simdScale = simd_float3(repeating: size)
                 s.node.simdOrientation = simd_quatf(angle: atan2(n.x, n.z), axis: simd_float3(0, 1, 0))
                 SCNTransaction.commit()
                 s.pinned = true
@@ -474,6 +514,11 @@ class VRController: UIViewController {
         toast("Parede não encontrada: olhe ao redor devagar")
     }
 
+    func visible(_ s: Screen) -> Bool {
+        guard let pov = left.pointOfView else { return true }
+        return left.isNode(s.page, insideFrustumOf: pov)
+    }
+
     @objc func tick() {
         layout()
         guard let frame = left.session.currentFrame else { return }
@@ -482,8 +527,15 @@ class VRController: UIViewController {
             placed = true
             recenter()
         }
-        if ticks % 2 == 0 && !detecting { detect(frame) }
-        if ticks % 4 == 0 { screens[(ticks / 4) % screens.count].refresh() }
+        // com o iPhone quente, trabalha pela metade
+        let slow = ProcessInfo.processInfo.thermalState.rawValue >= 2 ? 2 : 1
+        if ticks % ((hand == nil ? 4 : 2) * slow) == 0 && !detecting { detect(frame) }
+        // a tela em uso atualiza rápido, as outras devagar e só quando visíveis
+        if ticks % (4 * slow) == 0, let a = active, visible(a) { a.refresh() }
+        if ticks % (20 * slow) == 0 {
+            let o = screens[(ticks / (20 * slow)) % screens.count]
+            if o !== active && visible(o) { o.refresh() }
+        }
         gamepad()
         let p = hand ?? middle()
         var node = left.hitTest(p, options: nil).first?.node
