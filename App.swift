@@ -58,6 +58,7 @@ final class Screen {
     let node = SCNNode()
     let page = panel(1.12, 0.7, UIColor.black, "web")
     var busy = false
+    var pinned = false
     init() {
         node.addChildNode(page)
         node.addChildNode(key("segure para mover", "bar", 0.5, 0, 0.405))
@@ -84,6 +85,10 @@ class VRController: UIViewController {
     let left = ARSCNView()
     let right = ARSCNView()
     let cover = UIView()
+    let boxes = [UIView(), UIView()]
+    var trail: [(t: Double, p: CGPoint)] = []
+    var opened = 0
+    var pinchTime = 0.0
     let dots = [UIView(), UIView()]
     let toasts = [UILabel(), UILabel()]
     let dock = SCNNode()
@@ -120,8 +125,12 @@ class VRController: UIViewController {
         view.backgroundColor = .black
         cover.backgroundColor = .black
         view.addSubview(cover)
-        view.addSubview(left)
-        view.addSubview(right)
+        // cada câmera fica dentro de uma caixa; a caixa define a posição na tela
+        for (box, eye) in zip(boxes, [left, right]) {
+            box.clipsToBounds = true
+            box.addSubview(eye)
+            view.addSubview(box)
+        }
         right.scene = left.scene
         right.session = left.session
         for i in 0...1 {
@@ -138,6 +147,7 @@ class VRController: UIViewController {
         view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap(_:))))
         view.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(hold(_:))))
         buildMenus()
+        dock.scale = SCNVector3(0.75, 0.75, 0.75)
         addScreen()
         CADisplayLink(target: self, selector: #selector(tick)).add(to: .main, forMode: .common)
     }
@@ -189,12 +199,13 @@ class VRController: UIViewController {
             a = CGRect(x: w / 2 - d / 2 - ew / 2, y: (h - eh) / 2, width: ew, height: eh)
             b = a.offsetBy(dx: d, dy: 0)
         }
-        if left.frame != a { left.frame = a }
-        if right.frame != b { right.frame = b }
-        right.isHidden = !vr
-        for (i, v) in [left, right].enumerated() {
+        boxes[0].frame = a
+        boxes[1].frame = b
+        boxes[1].isHidden = !vr
+        left.frame = boxes[0].bounds
+        right.frame = boxes[1].bounds
+        for (i, v) in boxes.enumerated() {
             v.layer.cornerRadius = vr ? 36 : 0
-            v.clipsToBounds = true
             toasts[i].frame = CGRect(x: v.frame.minX, y: v.frame.minY + 8, width: v.frame.width, height: 18)
             toasts[i].isHidden = v.isHidden
         }
@@ -242,11 +253,14 @@ class VRController: UIViewController {
         if screens.count >= 3 { return }
         let s = Screen()
         view.insertSubview(s.web, at: 0)
+        // a nova abre na sua frente e as outras vão para os lados
+        for (i, o) in screens.filter({ !$0.pinned }).enumerated() { side(o, i == 0 ? -0.95 : 0.95) }
         s.load("https://www.google.com")
         left.scene.rootNode.addChildNode(s.node)
         screens.append(s)
         active = s
-        place(s.node, [0, 1.2, -1.2][screens.count - 1], 0.08, 1.4)
+        side(s, 0)
+        toast("Telas abertas: \(screens.count) de 3")
     }
 
     // posiciona à frente, sempre nivelado com o chão
@@ -260,7 +274,10 @@ class VRController: UIViewController {
     }
 
     func recenter() {
-        for (i, s) in screens.enumerated() { place(s.node, [0, 1.2, -1.2][i], 0.08, 1.4) }
+        for (i, s) in screens.enumerated() {
+            s.pinned = false
+            side(s, [0, -0.95, 0.95][i])
+        }
         place(dock, 0, -0.4, 1.25)
         place(keys, 0, -0.3, 1.0)
     }
@@ -294,44 +311,85 @@ class VRController: UIViewController {
         }
     }
 
+    func side(_ s: Screen, _ x: Float) {
+        place(s.node, x, 0.08, 1.4)
+        face(s)
+    }
+
+    func face(_ s: Screen) {
+        guard let pov = left.pointOfView else { return }
+        let d = pov.simdWorldPosition - s.node.simdPosition
+        s.node.simdOrientation = simd_quatf(angle: atan2(d.x, d.z), axis: simd_float3(0, 1, 0))
+    }
+
     func update(_ point: CGPoint?, _ ratio: CGFloat) {
+        let time = CACurrentMediaTime()
         guard let p = point else {
-            if CACurrentMediaTime() - lastSeen > 0.6 {
-                hand = nil
+            if time - lastSeen > 0.5 {
+                if pinching { letGo() }
                 pinching = false
-                moving = nil
-                target = nil
+                hand = nil
             }
             return
         }
-        lastSeen = CACurrentMediaTime()
+        lastSeen = time
         let old = hand ?? p
-        // parado: suaviza mais; em movimento: responde rápido
         let k = min(max(hypot(p.x - old.x, p.y - old.y) / 40, 0.25), 0.85)
         let now = CGPoint(x: old.x + (p.x - old.x) * k, y: old.y + (p.y - old.y) * k)
         hand = now
-        let was = pinching
-        pinching = was ? ratio < 0.55 : ratio < 0.35
-        if pinching && !was {
+        trail.append((time, p))
+        trail.removeAll { time - $0.t > 0.3 }
+        if !pinching && ratio < 0.38 {
+            pinching = true
+            opened = 0
+            pinchTime = time
             start = now
             last = now
             dragged = false
+            moving = nil
             target = left.hitTest(now, options: nil).first?.node
             if let n = target, n.name == "bar" { moving = screens.first { $0.node === n.parent } }
         } else if pinching {
+            // só solta após dois quadros com a mão aberta
+            opened = ratio > 0.6 ? opened + 1 : 0
+            if opened >= 2 {
+                pinching = false
+                letGo()
+                return
+            }
+            if moving == nil, !dragged, target?.name == "web", time - pinchTime > 0.6 {
+                moving = screens.first { $0.node === target?.parent }
+                toast("Tela agarrada")
+            }
             if let s = moving {
+                s.pinned = false
                 let c = left.projectPoint(s.node.position)
                 s.node.position = left.unprojectPoint(SCNVector3(c.x + Float(now.x - last.x), c.y + Float(now.y - last.y), c.z))
-            } else if target?.name == "web", dragged || abs(now.y - start.y) > 20 {
+                face(s)
+            } else if target?.name == "web", dragged || abs(now.y - start.y) > 18 {
                 dragged = true
                 active?.js("window.scrollBy(0,\((last.y - now.y) * 3))")
             }
             last = now
-        } else if was {
-            if moving == nil && !dragged { press(start) }
+        }
+    }
+
+    // soltar; com um gesto rápido a tela é arremessada para a parede
+    func letGo() {
+        defer {
             moving = nil
             target = nil
         }
+        guard let s = moving else {
+            if !dragged { press(start) }
+            return
+        }
+        guard let a = trail.first, let b = trail.last, b.t > a.t else { return }
+        let dt = CGFloat(b.t - a.t)
+        let v = CGPoint(x: (b.p.x - a.p.x) / dt, y: (b.p.y - a.p.y) / dt)
+        if hypot(v.x, v.y) < 350 { return }
+        let aim = CGPoint(x: min(max(b.p.x + v.x * 0.2, 0), left.bounds.width), y: min(max(b.p.y + v.y * 0.2, 0), left.bounds.height))
+        stick(s, aim)
     }
 
     func press(_ p: CGPoint) {
@@ -390,18 +448,30 @@ class VRController: UIViewController {
     }
 
     func pin(_ s: Screen) {
-        guard let pov = left.pointOfView, let q = left.raycastQuery(from: middle(), allowing: .estimatedPlane, alignment: .vertical),
-              let r = left.session.raycast(q).first else {
-            toast("Nenhuma parede na mira")
-            return
+        stick(s, middle())
+    }
+
+    func stick(_ s: Screen, _ p: CGPoint) {
+        guard let pov = left.pointOfView else { return }
+        let kinds: [ARRaycastQuery.Target] = [.existingPlaneGeometry, .existingPlaneInfinite, .estimatedPlane]
+        for kind in kinds {
+            if let q = left.raycastQuery(from: p, allowing: kind, alignment: .vertical),
+               let r = left.session.raycast(q).first {
+                let m = r.worldTransform
+                var n = simd_normalize(simd_float3(m.columns.1.x, 0, m.columns.1.z))
+                let pos = simd_float3(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+                if simd_dot(n, pov.simdWorldPosition - pos) < 0 { n = -n }
+                SCNTransaction.begin()
+                SCNTransaction.animationDuration = 0.35
+                s.node.simdPosition = pos + n * 0.03
+                s.node.simdOrientation = simd_quatf(angle: atan2(n.x, n.z), axis: simd_float3(0, 1, 0))
+                SCNTransaction.commit()
+                s.pinned = true
+                toast("Tela na parede")
+                return
+            }
         }
-        let m = r.worldTransform
-        var n = simd_normalize(simd_float3(m.columns.1.x, m.columns.1.y, m.columns.1.z))
-        let pos = simd_float3(m.columns.3.x, m.columns.3.y, m.columns.3.z)
-        if simd_dot(n, pov.simdWorldPosition - pos) < 0 { n = -n }
-        s.node.simdPosition = pos + n * 0.03
-        s.node.simdOrientation = simd_quatf(angle: atan2(n.x, n.z), axis: simd_float3(0, 1, 0))
-        toast("Tela fixada")
+        toast("Parede não encontrada: olhe ao redor devagar")
     }
 
     @objc func tick() {
@@ -423,7 +493,7 @@ class VRController: UIViewController {
             node?.runAction(.scale(to: 1.15, duration: 0.12))
             hovered = node
         }
-        for (i, v) in [left, right].enumerated() {
+        for (i, v) in boxes.enumerated() {
             dots[i].backgroundColor = pinching ? .green : (hand != nil ? blue : .clear)
             dots[i].center = CGPoint(x: v.frame.minX + p.x, y: v.frame.minY + p.y)
             dots[i].isHidden = v.isHidden
