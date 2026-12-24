@@ -3,6 +3,7 @@ import ARKit
 import SceneKit
 import WebKit
 import Vision
+import GameController
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -43,40 +44,36 @@ func panel(_ w: CGFloat, _ h: CGFloat, _ image: Any, _ name: String) -> SCNNode 
     return n
 }
 
-let glass = UIColor(red: 0.09, green: 0.1, blue: 0.14, alpha: 0.92)
+let glass = UIColor(red: 0.12, green: 0.13, blue: 0.17, alpha: 0.9)
 let blue = UIColor(red: 0.0, green: 0.45, blue: 0.95, alpha: 1)
+
+func key(_ title: String, _ name: String, _ w: CGFloat, _ x: Float, _ y: Float, _ color: UIColor = glass, _ icon: String? = nil, _ h: CGFloat = 0.085) -> SCNNode {
+    let n = panel(w, h, art(w * 1500, h * 1500, title, icon, color), name)
+    n.position = SCNVector3(x, y, 0.02)
+    return n
+}
 
 final class Screen {
     let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
     let node = SCNNode()
-    let page = panel(0.96, 0.6, UIColor.black, "web")
-    var follow = false
+    let page = panel(1.12, 0.7, UIColor.black, "web")
     var busy = false
-
     init() {
         node.addChildNode(page)
-        let bar = panel(0.5, 0.055, art(900, 100, "•••  segure para mover  •••", nil, glass), "bar")
-        bar.position = SCNVector3(0, 0.345, 0)
-        node.addChildNode(bar)
-        let items = [("Google", "magnifyingglass"), ("YouTube", "play.rectangle.fill"), ("Wiki", "book.fill"), ("Insta", "camera.fill"), ("Buscar", "keyboard"),
-                     ("Voltar", "chevron.left"), ("Parede", "pin.fill"), ("Seguir", "eye.fill"), ("Nova", "plus"), ("Fechar", "xmark"), ("Lentes", "eyeglasses")]
-        for (i, item) in items.enumerated() {
-            let b = panel(0.14, 0.11, art(220, 172, item.0, item.1, i < 5 ? blue : glass), item.0)
-            let row = i < 5 ? 0 : 1
-            let x = row == 0 ? Float(i - 2) * 0.155 : (Float(i - 5) - 2.5) * 0.155
-            b.position = SCNVector3(x, -0.375 - Float(row) * 0.125, 0.02)
-            node.addChildNode(b)
-        }
+        node.addChildNode(key("segure para mover", "bar", 0.5, 0, 0.405))
+        node.addChildNode(key("Parede", "Parede", 0.17, -0.38, 0.405))
+        node.addChildNode(key("Fechar", "Fechar", 0.17, 0.38, 0.405))
     }
-
     func load(_ s: String) {
         if let u = URL(string: s) { web.load(URLRequest(url: u)) }
     }
-
+    func js(_ s: String) { web.evaluateJavaScript(s) }
     func refresh() {
         if busy { return }
         busy = true
-        web.takeSnapshot(with: nil) { [weak self] img, _ in
+        let c = WKSnapshotConfiguration()
+        c.afterScreenUpdates = false
+        web.takeSnapshot(with: c) { [weak self] img, _ in
             if let img = img { self?.page.geometry?.firstMaterial?.diffuse.contents = img }
             self?.busy = false
         }
@@ -85,95 +82,160 @@ final class Screen {
 
 class VRController: UIViewController {
     let left = ARSCNView()
-    let right = SCNView()
-    let eye = SCNNode()
+    let right = ARSCNView()
+    let cover = UIView()
     let dots = [UIView(), UIView()]
+    let toasts = [UILabel(), UILabel()]
+    let dock = SCNNode()
+    let keys = SCNNode()
+    let field = panel(0.9, 0.09, UIColor.black, "field")
+    var text = ""
     var screens: [Screen] = []
+    var active: Screen?
     var vr = true
     var placed = false
     var ticks = 0
     var lens = 1
-    let lensSizes: [CGFloat] = [360, 376, 394]
 
-    let queue = DispatchQueue(label: "hand")
+    let queue = DispatchQueue(label: "hand", qos: .userInteractive)
     var detecting = false
     var hand: CGPoint?
     var pinching = false
     var lastSeen = 0.0
-
     var target: SCNNode?
     var start = CGPoint.zero
     var last = CGPoint.zero
     var dragged = false
     var moving: Screen?
     var hovered: SCNNode?
-    var hoverStart = 0.0
-    var fired = false
+    var padWas = [false, false, false, false]
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscapeRight }
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
+    override var canBecomeFirstResponder: Bool { true }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        cover.backgroundColor = .black
+        view.addSubview(cover)
         view.addSubview(left)
         view.addSubview(right)
         right.scene = left.scene
-        right.isPlaying = true
-        for d in dots {
-            d.frame = CGRect(x: 0, y: 0, width: 18, height: 18)
-            d.layer.cornerRadius = 9
-            d.layer.borderWidth = 2
-            d.layer.borderColor = UIColor.white.cgColor
-            view.addSubview(d)
+        right.session = left.session
+        for i in 0...1 {
+            dots[i].frame = CGRect(x: 0, y: 0, width: 18, height: 18)
+            dots[i].layer.cornerRadius = 9
+            dots[i].layer.borderWidth = 2
+            dots[i].layer.borderColor = UIColor.white.cgColor
+            toasts[i].textColor = .white
+            toasts[i].font = .boldSystemFont(ofSize: 12)
+            toasts[i].textAlignment = .center
+            view.addSubview(dots[i])
+            view.addSubview(toasts[i])
         }
         view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap(_:))))
-        let two = UITapGestureRecognizer(target: self, action: #selector(toggle))
-        two.numberOfTouchesRequired = 2
-        view.addGestureRecognizer(two)
+        view.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(hold(_:))))
+        buildMenus()
         addScreen()
         CADisplayLink(target: self, selector: #selector(tick)).add(to: .main, forMode: .common)
     }
 
+    func buildMenus() {
+        let apps: [(String, String, UIColor)] = [("Google", "magnifyingglass", blue), ("YouTube", "play.fill", .systemRed), ("Wiki", "book.fill", .darkGray), ("Insta", "camera.fill", .systemPink),
+            ("Teclado", "keyboard", .systemPurple), ("Voltar", "arrow.left", glass), ("Nova", "plus", .systemGreen), ("Centro", "scope", .systemOrange), ("Lentes", "eyeglasses", glass), ("VR", "visionpro", glass)]
+        dock.addChildNode(panel(1.34, 0.17, glass, "base"))
+        for (i, a) in apps.enumerated() {
+            dock.addChildNode(key(a.0, a.0, 0.115, (Float(i) - 4.5) * 0.128, 0, a.2, a.1, 0.125))
+        }
+        for (r, row) in ["qwertyuiop", "asdfghjklç", "zxcvbnm.-@"].enumerated() {
+            for (i, c) in row.enumerated() {
+                keys.addChildNode(key(String(c).uppercased(), "k" + String(c), 0.085, (Float(i) - 4.5) * 0.094, -Float(r) * 0.094))
+            }
+        }
+        keys.addChildNode(key("espaço", "k ", 0.45, -0.14, -0.282))
+        keys.addChildNode(key("apagar", "del", 0.2, -0.47 + 0.72, -0.282))
+        keys.addChildNode(key("Ir", "go", 0.18, 0.45, -0.282, blue))
+        field.position = SCNVector3(0, 0.1, 0.02)
+        keys.addChildNode(field)
+        keys.isHidden = true
+        left.scene.rootNode.addChildNode(dock)
+        left.scene.rootNode.addChildNode(keys)
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        becomeFirstResponder()
         let config = ARWorldTrackingConfiguration()
         config.planeDetection = [.vertical]
+        // suas mãos aparecem na frente das telas
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.personSegmentationWithDepth) {
+            config.frameSemantics = .personSegmentationWithDepth
+        }
         left.session.run(config)
     }
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
+    // reaplicado a cada quadro para as duas imagens não saírem do lugar
+    func layout() {
         let w = view.bounds.width, h = view.bounds.height
+        cover.frame = view.bounds
+        var a = view.bounds
+        var b = view.bounds
         if vr {
-            let d = lensSizes[lens]
-            let ew = min(d, w / 2) - 6
-            left.frame = CGRect(x: w / 2 - d / 2 - ew / 2, y: 0, width: ew, height: h)
-            right.frame = CGRect(x: w / 2 + d / 2 - ew / 2, y: 0, width: ew, height: h)
-        } else {
-            left.frame = view.bounds
+            let d: CGFloat = [360, 376, 394][lens]
+            let ew = min(d, w / 2) - 8
+            let eh = min(h - 24, ew)
+            a = CGRect(x: w / 2 - d / 2 - ew / 2, y: (h - eh) / 2, width: ew, height: eh)
+            b = a.offsetBy(dx: d, dy: 0)
         }
+        if left.frame != a { left.frame = a }
+        if right.frame != b { right.frame = b }
         right.isHidden = !vr
+        for (i, v) in [left, right].enumerated() {
+            v.layer.cornerRadius = vr ? 36 : 0
+            v.clipsToBounds = true
+            toasts[i].frame = CGRect(x: v.frame.minX, y: v.frame.minY + 8, width: v.frame.width, height: 18)
+            toasts[i].isHidden = v.isHidden
+        }
     }
 
-    @objc func toggle() {
-        vr.toggle()
-        view.setNeedsLayout()
+    func toast(_ s: String) {
+        toasts.forEach { $0.text = s }
     }
+
+    func middle() -> CGPoint { CGPoint(x: left.bounds.midX, y: left.bounds.midY) }
 
     @objc func tap(_ g: UITapGestureRecognizer) {
-        if vr { return }
-        let p = g.location(in: left)
-        if let h = hit(p) { activate(h) }
+        press(vr ? middle() : g.location(in: left))
     }
 
-    func hit(_ p: CGPoint) -> SCNHitTestResult? {
-        return left.hitTest(p, options: nil).first
+    @objc func hold(_ g: UILongPressGestureRecognizer) {
+        if g.state == .began { vr.toggle() }
     }
 
-    func owner(_ n: SCNNode) -> Screen? {
-        return screens.first { $0.node === n.parent }
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard let k = presses.first?.key else { return }
+        toast("Joystick: tecla \(k.keyCode.rawValue)")
+        switch k.keyCode {
+        case .keyboardReturnOrEnter, .keyboardSpacebar: press(hand ?? middle())
+        case .keyboardUpArrow: active?.js("window.scrollBy(0,-300)")
+        case .keyboardDownArrow: active?.js("window.scrollBy(0,300)")
+        case .keyboardEscape, .keyboardLeftArrow: active?.web.goBack()
+        default: break
+        }
+    }
+
+    func gamepad() {
+        guard let pad = GCController.controllers().first?.extendedGamepad else { return }
+        let now = [pad.buttonA.isPressed, pad.buttonB.isPressed, pad.buttonX.isPressed, pad.buttonY.isPressed]
+        if now[0] && !padWas[0] { press(hand ?? middle()) }
+        if now[1] && !padWas[1] { active?.web.goBack() }
+        if now[2] && !padWas[2] { recenter() }
+        if now[3] && !padWas[3] { keys.isHidden.toggle() }
+        padWas = now
+        let y = pad.leftThumbstick.yAxis.value + pad.dpad.yAxis.value
+        if abs(y) > 0.3 && ticks % 4 == 0 { active?.js("window.scrollBy(0,\(-y * 60))") }
     }
 
     func addScreen() {
@@ -183,21 +245,24 @@ class VRController: UIViewController {
         s.load("https://www.google.com")
         left.scene.rootNode.addChildNode(s.node)
         screens.append(s)
-        place(s, side: screens.count == 1 ? 0 : (screens.count == 2 ? 1.05 : -1.05))
+        active = s
+        place(s.node, [0, 1.2, -1.2][screens.count - 1], 0.08, 1.4)
     }
 
-    func place(_ s: Screen, side: Float) {
-        guard let pov = left.pointOfView else {
-            s.node.position = SCNVector3(side, 0, -1.4)
-            return
-        }
-        s.node.simdPosition = pov.simdConvertPosition(simd_float3(side, 0.05, -1.4), to: nil)
-        face(s, pov)
+    // posiciona à frente, sempre nivelado com o chão
+    func place(_ n: SCNNode, _ side: Float, _ up: Float, _ dist: Float) {
+        guard let pov = left.pointOfView else { return }
+        let f = pov.simdWorldFront
+        let fwd = simd_normalize(simd_float3(f.x, 0, f.z) + simd_float3(0, 0, -0.0001))
+        let side3 = simd_float3(-fwd.z, 0, fwd.x)
+        n.simdPosition = pov.simdWorldPosition + fwd * dist + side3 * side + simd_float3(0, up, 0)
+        n.simdOrientation = simd_quatf(angle: atan2(-fwd.x, -fwd.z), axis: simd_float3(0, 1, 0))
     }
 
-    func face(_ s: Screen, _ pov: SCNNode) {
-        let d = pov.simdWorldPosition - s.node.simdPosition
-        s.node.simdOrientation = simd_quatf(angle: atan2(d.x, d.z), axis: simd_float3(0, 1, 0))
+    func recenter() {
+        for (i, s) in screens.enumerated() { place(s.node, [0, 1.2, -1.2][i], 0.08, 1.4) }
+        place(dock, 0, -0.4, 1.25)
+        place(keys, 0, -0.3, 1.0)
     }
 
     func detect(_ frame: ARFrame) {
@@ -213,11 +278,11 @@ class VRController: UIViewController {
             var ratio: CGFloat = 1
             if let o = req.results?.first {
                 func get(_ j: VNHumanHandPoseObservation.JointName) -> CGPoint? {
-                    guard let p = try? o.recognizedPoint(j), p.confidence > 0.3 else { return nil }
+                    guard let p = try? o.recognizedPoint(j), p.confidence > 0.2 else { return nil }
                     let v = CGPoint(x: p.location.x, y: 1 - p.location.y).applying(t)
                     return CGPoint(x: v.x * size.width, y: v.y * size.height)
                 }
-                if let a = get(.thumbTip), let b = get(.indexTip), let c = get(.wrist), let d = get(.middleMCP) {
+                if let a = get(.thumbTip), let b = get(.indexTip), let c = get(.wrist), let d = get(.indexMCP) {
                     point = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
                     ratio = hypot(a.x - b.x, a.y - b.y) / max(hypot(c.x - d.x, c.y - d.y), 1)
                 }
@@ -231,157 +296,137 @@ class VRController: UIViewController {
 
     func update(_ point: CGPoint?, _ ratio: CGFloat) {
         guard let p = point else {
-            if CACurrentMediaTime() - lastSeen > 0.4 {
+            if CACurrentMediaTime() - lastSeen > 0.6 {
                 hand = nil
                 pinching = false
-                target = nil
                 moving = nil
+                target = nil
             }
             return
         }
         lastSeen = CACurrentMediaTime()
         let old = hand ?? p
-        let now = CGPoint(x: old.x + (p.x - old.x) * 0.5, y: old.y + (p.y - old.y) * 0.5)
+        // parado: suaviza mais; em movimento: responde rápido
+        let k = min(max(hypot(p.x - old.x, p.y - old.y) / 40, 0.25), 0.85)
+        let now = CGPoint(x: old.x + (p.x - old.x) * k, y: old.y + (p.y - old.y) * k)
         hand = now
         let was = pinching
-        pinching = was ? ratio < 0.5 : ratio < 0.3
+        pinching = was ? ratio < 0.55 : ratio < 0.35
         if pinching && !was {
             start = now
             last = now
             dragged = false
-            target = hit(now)?.node
-            if let n = target, n.name == "bar" { moving = owner(n) }
+            target = left.hitTest(now, options: nil).first?.node
+            if let n = target, n.name == "bar" { moving = screens.first { $0.node === n.parent } }
         } else if pinching {
-            if let s = moving, let pov = left.pointOfView {
-                s.follow = false
-                let z = left.projectPoint(s.node.position).z
+            if let s = moving {
                 let c = left.projectPoint(s.node.position)
-                let next = SCNVector3(c.x + Float(now.x - last.x), c.y + Float(now.y - last.y), z)
-                s.node.position = left.unprojectPoint(next)
-                face(s, pov)
-            } else if let n = target, n.name == "web", let s = owner(n), dragged || abs(now.y - start.y) > 18 {
+                s.node.position = left.unprojectPoint(SCNVector3(c.x + Float(now.x - last.x), c.y + Float(now.y - last.y), c.z))
+            } else if target?.name == "web", dragged || abs(now.y - start.y) > 20 {
                 dragged = true
-                s.web.evaluateJavaScript("window.scrollBy(0,\((last.y - now.y) * 3))")
+                active?.js("window.scrollBy(0,\((last.y - now.y) * 3))")
             }
             last = now
         } else if was {
-            if moving == nil && !dragged, let h = hit(start) { activate(h) }
+            if moving == nil && !dragged { press(start) }
             moving = nil
             target = nil
         }
     }
 
-    func activate(_ h: SCNHitTestResult) {
-        guard let name = h.node.name, let s = owner(h.node) else { return }
+    func press(_ p: CGPoint) {
+        guard let h = left.hitTest(p, options: nil).first, let name = h.node.name else { return }
+        let owner = screens.first { $0.node === h.node.parent }
+        if let o = owner { active = o }
+        h.node.runAction(.sequence([.scale(to: 0.92, duration: 0.07), .scale(to: 1, duration: 0.1)]))
+        if name.hasPrefix("k") { type(text + String(name.dropFirst())); return }
         switch name {
         case "web":
-            let x = (h.localCoordinates.x / 0.96 + 0.5) * 800
-            let y = (0.5 - h.localCoordinates.y / 0.6) * 500
-            s.web.evaluateJavaScript("var e=document.elementFromPoint(\(x),\(y));if(e){e.click();e.focus()}")
-        case "Google": s.load("https://www.google.com")
-        case "YouTube": s.load("https://m.youtube.com")
-        case "Wiki": s.load("https://pt.wikipedia.org")
-        case "Insta": s.load("https://www.instagram.com")
-        case "Buscar": search(s)
-        case "Voltar": s.web.goBack()
-        case "Parede": pin(s)
-        case "Seguir": s.follow.toggle()
+            let x = (h.localCoordinates.x / 1.12 + 0.5) * 800
+            let y = (0.5 - h.localCoordinates.y / 0.7) * 500
+            active?.js("var e=document.elementFromPoint(\(x),\(y));if(e){e.click();e.focus()}")
+        case "Google": active?.load("https://www.google.com")
+        case "YouTube": active?.load("https://m.youtube.com")
+        case "Wiki": active?.load("https://pt.wikipedia.org")
+        case "Insta": active?.load("https://www.instagram.com")
+        case "Teclado": keys.isHidden.toggle()
+        case "Voltar": active?.web.goBack()
         case "Nova": addScreen()
+        case "Centro": recenter()
+        case "Lentes": lens = (lens + 1) % 3
+        case "VR": vr.toggle()
+        case "del": type(String(text.dropLast()))
+        case "go": submit()
+        case "Parede": if let s = owner { pin(s) }
         case "Fechar":
-            if screens.count > 1 {
+            if let s = owner, screens.count > 1 {
                 s.web.removeFromSuperview()
                 s.node.removeFromParentNode()
                 screens.removeAll { $0 === s }
+                active = screens.first
             }
-        case "Lentes":
-            lens = (lens + 1) % lensSizes.count
-            view.setNeedsLayout()
         default: break
         }
     }
 
-    func pin(_ s: Screen) {
-        s.follow = false
-        guard let pov = left.pointOfView else { return }
-        let c = CGPoint(x: left.bounds.midX, y: left.bounds.midY)
-        if let q = left.raycastQuery(from: c, allowing: .estimatedPlane, alignment: .vertical),
-           let r = left.session.raycast(q).first {
-            let m = r.worldTransform
-            var n = simd_normalize(simd_float3(m.columns.1.x, m.columns.1.y, m.columns.1.z))
-            let pos = simd_float3(m.columns.3.x, m.columns.3.y, m.columns.3.z)
-            if simd_dot(n, pov.simdWorldPosition - pos) < 0 { n = -n }
-            s.node.simdPosition = pos + n * 0.03
-            s.node.simdOrientation = simd_quatf(angle: atan2(n.x, n.z), axis: simd_float3(0, 1, 0))
-        }
+    func type(_ t: String) {
+        text = t
+        field.geometry?.firstMaterial?.diffuse.contents = art(1350, 135, t, nil, .black)
     }
 
-    func search(_ s: Screen) {
-        let back = vr
-        if vr { toggle() }
-        let a = UIAlertController(title: "Buscar", message: nil, preferredStyle: .alert)
-        a.addTextField()
-        a.addAction(UIAlertAction(title: "Cancelar", style: .cancel) { _ in if back { self.toggle() } })
-        a.addAction(UIAlertAction(title: "Ir", style: .default) { _ in
-            var u = URLComponents(string: "https://www.google.com/search")!
-            u.queryItems = [URLQueryItem(name: "q", value: a.textFields?.first?.text ?? "")]
-            s.web.load(URLRequest(url: u.url!))
-            if back { self.toggle() }
-        })
-        present(a, animated: true)
+    // escreve no campo tocado na página; sem campo, pesquisa no Google
+    func submit() {
+        guard let s = active, let d = try? JSONEncoder().encode([text]), let arr = String(data: d, encoding: .utf8) else { return }
+        let q = text
+        s.web.evaluateJavaScript("(function(){var e=document.activeElement;if(!e||!/INPUT|TEXTAREA/.test(e.tagName))return false;document.execCommand('insertText',false,\(arr)[0]);if(e.form)e.form.requestSubmit();return true})()") { r, _ in
+            if (r as? Bool) != true {
+                var u = URLComponents(string: "https://www.google.com/search")!
+                u.queryItems = [URLQueryItem(name: "q", value: q)]
+                s.web.load(URLRequest(url: u.url!))
+            }
+        }
+        type("")
+        keys.isHidden = true
+    }
+
+    func pin(_ s: Screen) {
+        guard let pov = left.pointOfView, let q = left.raycastQuery(from: middle(), allowing: .estimatedPlane, alignment: .vertical),
+              let r = left.session.raycast(q).first else {
+            toast("Nenhuma parede na mira")
+            return
+        }
+        let m = r.worldTransform
+        var n = simd_normalize(simd_float3(m.columns.1.x, m.columns.1.y, m.columns.1.z))
+        let pos = simd_float3(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        if simd_dot(n, pov.simdWorldPosition - pos) < 0 { n = -n }
+        s.node.simdPosition = pos + n * 0.03
+        s.node.simdOrientation = simd_quatf(angle: atan2(n.x, n.z), axis: simd_float3(0, 1, 0))
+        toast("Tela fixada")
     }
 
     @objc func tick() {
-        guard let pov = left.pointOfView, let frame = left.session.currentFrame else { return }
+        layout()
+        guard let frame = left.session.currentFrame else { return }
         ticks += 1
         if !placed, case .normal = frame.camera.trackingState {
             placed = true
-            screens.forEach { place($0, side: 0) }
+            recenter()
         }
-        if let cam = pov.camera {
-            if eye.parent == nil {
-                pov.addChildNode(eye)
-                eye.position = SCNVector3(0.063, 0, 0)
-                right.pointOfView = eye
-            }
-            eye.camera = cam
-        }
-        right.scene?.background.contents = left.scene.background.contents
-        for s in screens where s.follow {
-            let goal = pov.simdConvertPosition(simd_float3(0, 0.05, -1.4), to: nil)
-            s.node.simdPosition += (goal - s.node.simdPosition) * 0.06
-            face(s, pov)
-        }
-        if ticks % 3 == 0 && !detecting { detect(frame) }
-        if ticks % 5 == 0 { screens[(ticks / 5) % screens.count].refresh() }
-        cursor()
-    }
-
-    // mira da mão; sem mão, usa o olhar (só nos botões)
-    func cursor() {
-        let p = hand ?? CGPoint(x: left.bounds.midX, y: left.bounds.midY)
-        let h = hit(p)
-        let node = h?.node
-        let button = node?.name != nil && node?.name != "web" && node?.name != "bar"
+        if ticks % 2 == 0 && !detecting { detect(frame) }
+        if ticks % 4 == 0 { screens[(ticks / 4) % screens.count].refresh() }
+        gamepad()
+        let p = hand ?? middle()
+        var node = left.hitTest(p, options: nil).first?.node
+        if node?.name == "web" || node?.name == "base" { node = nil }
         if node !== hovered {
-            hovered?.scale = SCNVector3(1, 1, 1)
+            hovered?.runAction(.scale(to: 1, duration: 0.12))
+            node?.runAction(.scale(to: 1.15, duration: 0.12))
             hovered = node
-            hoverStart = CACurrentMediaTime()
-            fired = false
-            if button { node?.scale = SCNVector3(1.15, 1.15, 1) }
         }
-        if hand == nil && vr && button && !fired && CACurrentMediaTime() - hoverStart > 2, let r = h {
-            fired = true
-            activate(r)
+        for (i, v) in [left, right].enumerated() {
+            dots[i].backgroundColor = pinching ? .green : (hand != nil ? blue : .clear)
+            dots[i].center = CGPoint(x: v.frame.minX + p.x, y: v.frame.minY + p.y)
+            dots[i].isHidden = v.isHidden
         }
-        let color: UIColor = pinching ? .green : (hand != nil ? blue : .clear)
-        dots.forEach { $0.backgroundColor = color }
-        dots[0].center = CGPoint(x: left.frame.minX + p.x, y: p.y)
-        var q = p
-        if let r = h {
-            let v = right.projectPoint(r.worldCoordinates)
-            q = CGPoint(x: CGFloat(v.x), y: CGFloat(v.y))
-        }
-        dots[1].center = CGPoint(x: right.frame.minX + q.x, y: q.y)
-        dots[1].isHidden = !vr
     }
 }
