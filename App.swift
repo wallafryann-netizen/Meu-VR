@@ -61,6 +61,7 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         // toca no botão "pular anúncio" quando ele aparecer
         let skip = "setInterval(function(){var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click()},800)"
         cfg.userContentController.addUserScript(WKUserScript(source: skip, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        cfg.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500), configuration: cfg)
         let hosts = ["doubleclick\\.net", "googlesyndication\\.com", "googleadservices\\.com", "adservice\\.google", "youtube\\.com/pagead", "youtube\\.com/api/stats/ads", "amazon-adsystem\\.com", "adnxs\\.com", "taboola\\.com", "outbrain\\.com", "criteo\\.com"]
         var rules: [[String: Any]] = hosts.map { ["trigger": ["url-filter": $0], "action": ["type": "block"]] }
@@ -76,14 +77,52 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
     let page = panel(1.12, 0.7, UIColor.black, "web")
     var busy = false
     var pinned = false
+    var full = false
+    let video = panel(1, 1, UIColor.black, "video")
+    var videoBusy = false
     override init() {
         super.init()
         web.navigationDelegate = self
         web.uiDelegate = self
         node.addChildNode(page)
-        node.addChildNode(key("segure para mover", "bar", 0.5, 0, 0.405))
-        node.addChildNode(key("Parede", "Parede", 0.17, -0.38, 0.405))
-        node.addChildNode(key("Fechar", "Fechar", 0.17, 0.38, 0.405))
+        video.categoryBitMask = 2
+        video.isHidden = true
+        page.addChildNode(video)
+        node.addChildNode(key("mover", "bar", 0.3, 0, 0.405))
+        node.addChildNode(key("Parede", "Parede", 0.17, -0.47, 0.405))
+        node.addChildNode(key("−", "menor", 0.09, -0.31, 0.405))
+        node.addChildNode(key("+", "maior", 0.09, -0.21, 0.405))
+        node.addChildNode(key("Cheia", "Cheia", 0.17, 0.28, 0.405, blue))
+        node.addChildNode(key("Fechar", "Fechar", 0.17, 0.47, 0.405))
+    }
+    // a captura da página não inclui vídeo, então os quadros são copiados à parte
+    func frameVideo() {
+        if videoBusy { return }
+        videoBusy = true
+        let code = "(function(){var v=[].find.call(document.querySelectorAll('video'),function(v){return v.videoWidth&&v.currentTime>0});if(!v)return null;var r=v.getBoundingClientRect();var k=Math.min(r.width/v.videoWidth,r.height/v.videoHeight);var w=v.videoWidth*k,h=v.videoHeight*k;var c=window._c||(window._c=document.createElement('canvas'));c.width=640;c.height=Math.round(640*h/w);try{c.getContext('2d').drawImage(v,0,0,c.width,c.height);return [c.toDataURL('image/jpeg',0.6),(r.left+r.width/2)/innerWidth,(r.top+r.height/2)/innerHeight,w/innerWidth,h/innerHeight]}catch(e){return null}})()"
+        web.evaluateJavaScript(code) { [weak self] result, _ in
+            guard let self = self else { return }
+            self.videoBusy = false
+            guard let a = result as? [Any], a.count == 5, let url = a[0] as? String,
+                  let text = url.split(separator: ",").last, let data = Data(base64Encoded: String(text)), let img = UIImage(data: data),
+                  let plane = self.video.geometry as? SCNPlane else { self.video.isHidden = true; return }
+            let n = a.dropFirst().map { CGFloat(($0 as? NSNumber)?.doubleValue ?? 0) }
+            var w = n[2] * 1.12, h = n[3] * 0.7
+            var x = (n[0] - 0.5) * 1.12, y = (0.5 - n[1]) * 0.7
+            if self.full {
+                let ratio = w / max(h, 0.01)
+                w = min(1.12, 0.7 * ratio)
+                h = w / ratio
+                x = 0
+                y = 0
+            }
+            plane.width = w
+            plane.height = h
+            plane.cornerRadius = 0
+            plane.firstMaterial?.diffuse.contents = img
+            self.video.position = SCNVector3(Float(x), Float(y), 0.004)
+            self.video.isHidden = abs(y) > 0.35
+        }
     }
     func load(_ s: String) {
         if let u = URL(string: s) { web.load(URLRequest(url: u)) }
@@ -133,6 +172,8 @@ class VRController: UIViewController {
     var placed = false
     var ticks = 0
     var lens = 1
+    var light = false
+    var saved: simd_float4x4?
 
     let queue = DispatchQueue(label: "hand", qos: .userInteractive)
     var detecting = false
@@ -146,6 +187,7 @@ class VRController: UIViewController {
     var moving: Screen?
     var hovered: SCNNode?
     var padWas = [false, false, false, false]
+    var r1Was = false
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscapeRight }
     override var prefersStatusBarHidden: Bool { true }
@@ -188,10 +230,10 @@ class VRController: UIViewController {
 
     func buildMenus() {
         let apps: [(String, String, UIColor)] = [("Google", "magnifyingglass", blue), ("YouTube", "play.fill", .systemRed), ("Wiki", "book.fill", .darkGray), ("Insta", "camera.fill", .systemPink),
-            ("Teclado", "keyboard", .systemPurple), ("Voltar", "arrow.left", glass), ("Nova", "plus", .systemGreen), ("Centro", "scope", .systemOrange), ("Lentes", "eyeglasses", glass), ("VR", "visionpro", glass)]
-        dock.addChildNode(panel(1.34, 0.17, glass, "base"))
+            ("Teclado", "keyboard", .systemPurple), ("Voltar", "arrow.left", glass), ("Nova", "plus", .systemGreen), ("Centro", "scope", .systemOrange), ("Lentes", "eyeglasses", glass), ("VR", "visionpro", glass), ("Leve", "bolt.fill", .systemTeal)]
+        dock.addChildNode(panel(1.46, 0.17, glass, "base"))
         for (i, a) in apps.enumerated() {
-            dock.addChildNode(key(a.0, a.0, 0.115, (Float(i) - 4.5) * 0.128, 0, a.2, a.1, 0.125))
+            dock.addChildNode(key(a.0, a.0, 0.115, (Float(i) - 5) * 0.128, 0, a.2, a.1, 0.125))
         }
         for (r, row) in ["qwertyuiop", "asdfghjklç", "zxcvbnm.-@"].enumerated() {
             for (i, c) in row.enumerated() {
@@ -211,13 +253,39 @@ class VRController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         becomeFirstResponder()
+        runAR()
+    }
+
+    // no modo leve as mãos não sobrepõem as telas e o app gasta bem menos
+    func runAR() {
         let config = ARWorldTrackingConfiguration()
         config.planeDetection = [.vertical]
-        // suas mãos aparecem na frente das telas
-        if ARWorldTrackingConfiguration.supportsFrameSemantics(.personSegmentationWithDepth) {
+        if !light && ARWorldTrackingConfiguration.supportsFrameSemantics(.personSegmentationWithDepth) {
             config.frameSemantics = .personSegmentationWithDepth
         }
+        left.preferredFramesPerSecond = light ? 30 : 60
+        right.preferredFramesPerSecond = light ? 30 : 60
         left.session.run(config)
+    }
+
+    func toggleFull(_ s: Screen) {
+        if let t = saved {
+            s.node.simdTransform = t
+            saved = nil
+            s.full = false
+        } else {
+            saved = s.node.simdTransform
+            s.full = true
+            s.node.simdScale = simd_float3(repeating: 1)
+            place(s.node, 0, 0.02, 1.15)
+        }
+        screens.forEach { $0.node.isHidden = s.full && $0 !== s }
+        dock.isHidden = s.full
+        keys.isHidden = true
+    }
+
+    func exitFull() {
+        if let s = screens.first(where: { $0.full }) { toggleFull(s) }
     }
 
     // reaplicado a cada quadro para as duas imagens não saírem do lugar
@@ -279,6 +347,9 @@ class VRController: UIViewController {
         if now[2] && !padWas[2] { recenter() }
         if now[3] && !padWas[3] { keys.isHidden.toggle() }
         padWas = now
+        let r1 = pad.rightShoulder.isPressed
+        if r1 && !r1Was, let a = active { toggleFull(a) }
+        r1Was = r1
         let y = pad.leftThumbstick.yAxis.value + pad.dpad.yAxis.value
         if abs(y) > 0.3 && ticks % 4 == 0 { active?.js("window.scrollBy(0,\(-y * 60))") }
     }
@@ -308,6 +379,7 @@ class VRController: UIViewController {
     }
 
     func recenter() {
+        exitFull()
         for (i, s) in screens.enumerated() {
             s.pinned = false
             side(s, [0, -0.95, 0.95][i])
@@ -382,7 +454,7 @@ class VRController: UIViewController {
             last = now
             dragged = false
             moving = nil
-            target = left.hitTest(now, options: nil).first?.node
+            target = left.hitTest(now, options: [.categoryBitMask: 1]).first?.node
             if let n = target, n.name == "bar" { moving = screens.first { $0.node === n.parent } }
         } else if pinching {
             // só solta após dois quadros com a mão aberta
@@ -428,7 +500,7 @@ class VRController: UIViewController {
     }
 
     func press(_ p: CGPoint) {
-        guard let h = left.hitTest(p, options: nil).first, let name = h.node.name else { return }
+        guard let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, let name = h.node.name else { return }
         let owner = screens.first { $0.node === h.node.parent }
         if let o = owner { active = o }
         h.node.runAction(.sequence([.scale(to: 0.92, duration: 0.07), .scale(to: 1, duration: 0.1)]))
@@ -446,6 +518,16 @@ class VRController: UIViewController {
         case "Voltar": active?.web.goBack()
         case "Nova": addScreen()
         case "Centro": recenter()
+        case "Leve":
+            light.toggle()
+            runAR()
+            toast(light ? "Modo leve ligado" : "Modo leve desligado")
+        case "Cheia": if let s = owner { toggleFull(s) }
+        case "menor", "maior":
+            if let s = owner {
+                let k = min(max(s.node.simdScale.x * (name == "maior" ? 1.15 : 0.87), 0.6), 2.5)
+                s.node.simdScale = simd_float3(repeating: k)
+            }
         case "Lentes": lens = (lens + 1) % 3
         case "VR": vr.toggle()
         case "del": type(String(text.dropLast()))
@@ -453,6 +535,7 @@ class VRController: UIViewController {
         case "Parede": if let s = owner { pin(s) }
         case "Fechar":
             if let s = owner, screens.count > 1 {
+                exitFull()
                 s.web.removeFromSuperview()
                 s.node.removeFromParentNode()
                 screens.removeAll { $0 === s }
@@ -471,6 +554,13 @@ class VRController: UIViewController {
     func submit() {
         guard let s = active, let d = try? JSONEncoder().encode([text]), let arr = String(data: d, encoding: .utf8) else { return }
         let q = text
+        // um endereço (ex.: site.com.br) abre direto
+        if q.contains("."), !q.contains(" "), !q.contains("@") {
+            s.load("https://" + q)
+            type("")
+            keys.isHidden = true
+            return
+        }
         s.web.evaluateJavaScript("(function(){var e=document.activeElement;if(!e||!/INPUT|TEXTAREA/.test(e.tagName))return false;document.execCommand('insertText',false,\(arr)[0]);if(e.form)e.form.requestSubmit();return true})()") { r, _ in
             if (r as? Bool) != true {
                 var u = URLComponents(string: "https://www.google.com/search")!
@@ -534,11 +624,12 @@ class VRController: UIViewController {
         if ticks % (4 * slow) == 0, let a = active, visible(a) { a.refresh() }
         if ticks % (20 * slow) == 0 {
             let o = screens[(ticks / (20 * slow)) % screens.count]
-            if o !== active && visible(o) { o.refresh() }
+            if o !== active && !o.node.isHidden && visible(o) { o.refresh() }
         }
+        if ticks % (light ? 6 : 3) == 0, let a = active, !a.node.isHidden { a.frameVideo() }
         gamepad()
         let p = hand ?? middle()
-        var node = left.hitTest(p, options: nil).first?.node
+        var node = left.hitTest(p, options: [.categoryBitMask: 1]).first?.node
         if node?.name == "web" || node?.name == "base" { node = nil }
         if node !== hovered {
             hovered?.runAction(.scale(to: 1, duration: 0.12))
