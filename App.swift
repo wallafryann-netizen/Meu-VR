@@ -59,7 +59,7 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
         // toca no botão "pular anúncio" quando ele aparecer
-        let skip = "setInterval(function(){var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click()},800)"
+        let skip = "setInterval(function(){var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click()},300)"
         cfg.userContentController.addUserScript(WKUserScript(source: skip, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500), configuration: cfg)
@@ -99,7 +99,7 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
     func frameVideo() {
         if videoBusy { return }
         videoBusy = true
-        let code = "(function(){var v=[].find.call(document.querySelectorAll('video'),function(v){return v.videoWidth&&v.currentTime>0});if(!v)return null;var r=v.getBoundingClientRect();var k=Math.min(r.width/v.videoWidth,r.height/v.videoHeight);var w=v.videoWidth*k,h=v.videoHeight*k;var c=window._c||(window._c=document.createElement('canvas'));c.width=640;c.height=Math.round(640*h/w);try{c.getContext('2d').drawImage(v,0,0,c.width,c.height);return [c.toDataURL('image/jpeg',0.6),(r.left+r.width/2)/innerWidth,(r.top+r.height/2)/innerHeight,w/innerWidth,h/innerHeight]}catch(e){return null}})()"
+        let code = "(function(){var v=[].find.call(document.querySelectorAll('video'),function(v){return v.videoWidth&&v.currentTime>0});if(!v)return null;var r=v.getBoundingClientRect();var k=Math.min(r.width/v.videoWidth,r.height/v.videoHeight);var w=v.videoWidth*k,h=v.videoHeight*k;var c=window._c||(window._c=document.createElement('canvas'));c.width=480;c.height=Math.round(480*h/w);try{c.getContext('2d').drawImage(v,0,0,c.width,c.height);return [c.toDataURL('image/jpeg',0.5),(r.left+r.width/2)/innerWidth,(r.top+r.height/2)/innerHeight,w/innerWidth,h/innerHeight]}catch(e){return null}})()"
         web.evaluateJavaScript(code) { [weak self] result, _ in
             guard let self = self else { return }
             self.videoBusy = false
@@ -163,6 +163,9 @@ class VRController: UIViewController {
     let dots = [UIView(), UIView()]
     let toasts = [UILabel(), UILabel()]
     let dock = SCNNode()
+    let hub = SCNNode()
+    let glows = [CAShapeLayer(), CAShapeLayer()]
+    var grabbed: SCNNode?
     let keys = SCNNode()
     let field = panel(0.9, 0.09, UIColor.black, "field")
     var text = ""
@@ -205,6 +208,14 @@ class VRController: UIViewController {
             box.addSubview(eye)
             view.addSubview(box)
         }
+        for (box, glow) in zip(boxes, glows) {
+            glow.fillColor = nil
+            glow.strokeColor = UIColor(red: 0.6, green: 0.85, blue: 1, alpha: 0.35).cgColor
+            glow.lineWidth = 10
+            glow.lineCap = .round
+            glow.lineJoin = .round
+            box.layer.addSublayer(glow)
+        }
         right.scene = left.scene
         right.session = left.session
         for i in 0...1 {
@@ -228,12 +239,34 @@ class VRController: UIViewController {
         CADisplayLink(target: self, selector: #selector(tick)).add(to: .main, forMode: .common)
     }
 
+    // alça fina para arrastar o painel
+    func grip(_ y: Float) -> SCNNode {
+        let n = panel(0.22, 0.022, UIColor(white: 1, alpha: 0.55), "grip")
+        n.position = SCNVector3(0, y, 0.02)
+        return n
+    }
+
+    // contorno luminoso da mão
+    func aura(_ fingers: [[CGPoint]]) {
+        let path = UIBezierPath()
+        if !light {
+            for f in fingers where f.count > 1 {
+                path.move(to: f[0])
+                f.dropFirst().forEach { path.addLine(to: $0) }
+            }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glows.forEach { $0.path = path.cgPath }
+        CATransaction.commit()
+    }
+
     func buildMenus() {
-        let apps: [(String, String, UIColor)] = [("Google", "magnifyingglass", blue), ("YouTube", "play.fill", .systemRed), ("Wiki", "book.fill", .darkGray), ("Insta", "camera.fill", .systemPink),
+        let apps: [(String, String, UIColor)] = [("Google", "magnifyingglass", blue), ("YouTube", "play.fill", .systemRed), ("Twitch", "bubble.left.fill", .systemPurple), ("Kick", "k.square.fill", .systemGreen), ("Jogos", "gamecontroller.fill", .systemIndigo), ("Insta", "camera.fill", .systemPink),
             ("Teclado", "keyboard", .systemPurple), ("Voltar", "arrow.left", glass), ("Nova", "plus", .systemGreen), ("Centro", "scope", .systemOrange), ("Lentes", "eyeglasses", glass), ("VR", "visionpro", glass), ("Leve", "bolt.fill", .systemTeal)]
-        dock.addChildNode(panel(1.46, 0.17, glass, "base"))
+        dock.addChildNode(panel(1.46, 0.15, glass, "base"))
         for (i, a) in apps.enumerated() {
-            dock.addChildNode(key(a.0, a.0, 0.115, (Float(i) - 5) * 0.128, 0, a.2, a.1, 0.125))
+            dock.addChildNode(key(a.0, a.0, 0.1, (Float(i) - 6) * 0.11, 0, a.2, a.1, 0.11))
         }
         for (r, row) in ["qwertyuiop", "asdfghjklç", "zxcvbnm.-@"].enumerated() {
             for (i, c) in row.enumerated() {
@@ -246,6 +279,16 @@ class VRController: UIViewController {
         field.position = SCNVector3(0, 0.1, 0.02)
         keys.addChildNode(field)
         keys.isHidden = true
+        dock.addChildNode(grip(-0.105))
+        hub.addChildNode(panel(0.9, 0.5, glass, "base"))
+        hub.addChildNode(key("GAME HUB", "base", 0.45, 0, 0.18, .clear))
+        for (i, g) in [("Ping-pong", "circle.fill"), ("Blocos", "cube.fill"), ("Sinuca", "8.circle.fill")].enumerated() {
+            hub.addChildNode(key(g.0, "jogo", 0.25, Float(i - 1) * 0.28, -0.03, .systemIndigo, g.1, 0.25))
+        }
+        hub.addChildNode(key("Fechar", "fecharHub", 0.17, 0.32, 0.18))
+        hub.addChildNode(grip(-0.28))
+        hub.isHidden = true
+        left.scene.rootNode.addChildNode(hub)
         left.scene.rootNode.addChildNode(dock)
         left.scene.rootNode.addChildNode(keys)
     }
@@ -399,12 +442,15 @@ class VRController: UIViewController {
             try? VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up, options: [:]).perform([req])
             var point: CGPoint?
             var ratio: CGFloat = 1
+            var fingers: [[CGPoint]] = []
             if let o = req.results?.first {
                 func get(_ j: VNHumanHandPoseObservation.JointName) -> CGPoint? {
                     guard let p = try? o.recognizedPoint(j), p.confidence > 0.2 else { return nil }
                     let v = CGPoint(x: p.location.x, y: 1 - p.location.y).applying(t)
                     return CGPoint(x: v.x * size.width, y: v.y * size.height)
                 }
+                let chains: [[VNHumanHandPoseObservation.JointName]] = [[.wrist, .thumbCMC, .thumbMP, .thumbIP, .thumbTip], [.wrist, .indexMCP, .indexPIP, .indexDIP, .indexTip], [.wrist, .middleMCP, .middlePIP, .middleDIP, .middleTip], [.wrist, .ringMCP, .ringPIP, .ringDIP, .ringTip], [.wrist, .littleMCP, .littlePIP, .littleDIP, .littleTip]]
+                fingers = chains.map { $0.compactMap { get($0) } }
                 if let a = get(.thumbTip), let b = get(.indexTip), let c = get(.wrist), let d = get(.indexMCP) {
                     point = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
                     ratio = hypot(a.x - b.x, a.y - b.y) / max(hypot(c.x - d.x, c.y - d.y), 1)
@@ -412,6 +458,7 @@ class VRController: UIViewController {
             }
             DispatchQueue.main.async {
                 self.detecting = false
+                self.aura(fingers)
                 self.update(point, ratio)
             }
         }
@@ -455,7 +502,9 @@ class VRController: UIViewController {
             dragged = false
             moving = nil
             target = left.hitTest(now, options: [.categoryBitMask: 1]).first?.node
+            grabbed = nil
             if let n = target, n.name == "bar" { moving = screens.first { $0.node === n.parent } }
+            if let n = target, n.name == "grip" { grabbed = n.parent }
         } else if pinching {
             // só solta após dois quadros com a mão aberta
             opened = ratio > 0.6 ? opened + 1 : 0
@@ -468,7 +517,12 @@ class VRController: UIViewController {
                 moving = screens.first { $0.node === target?.parent }
                 toast("Tela agarrada")
             }
-            if let s = moving {
+            if let g = grabbed, let pov = left.pointOfView {
+                let c = left.projectPoint(g.position)
+                g.position = left.unprojectPoint(SCNVector3(c.x + Float(now.x - last.x), c.y + Float(now.y - last.y), c.z))
+                let d = pov.simdWorldPosition - g.simdPosition
+                g.simdOrientation = simd_quatf(angle: atan2(d.x, d.z), axis: simd_float3(0, 1, 0))
+            } else if let s = moving {
                 s.pinned = false
                 let c = left.projectPoint(s.node.position)
                 s.node.position = left.unprojectPoint(SCNVector3(c.x + Float(now.x - last.x), c.y + Float(now.y - last.y), c.z))
@@ -484,17 +538,18 @@ class VRController: UIViewController {
     // soltar; com um gesto rápido a tela é arremessada para a parede
     func letGo() {
         defer {
+            grabbed = nil
             moving = nil
             target = nil
         }
         guard let s = moving else {
-            if !dragged { press(start) }
+            if !dragged && grabbed == nil { press(start) }
             return
         }
         guard let a = trail.first, let b = trail.last, b.t > a.t else { return }
         let dt = CGFloat(b.t - a.t)
         let v = CGPoint(x: (b.p.x - a.p.x) / dt, y: (b.p.y - a.p.y) / dt)
-        if hypot(v.x, v.y) < 350 { return }
+        if hypot(v.x, v.y) < 220 { return }
         let aim = CGPoint(x: min(max(b.p.x + v.x * 0.2, 0), left.bounds.width), y: min(max(b.p.y + v.y * 0.2, 0), left.bounds.height))
         stick(s, aim)
     }
@@ -512,7 +567,12 @@ class VRController: UIViewController {
             active?.js("var e=document.elementFromPoint(\(x),\(y));if(e){e.click();e.focus()}")
         case "Google": active?.load("https://www.google.com")
         case "YouTube": active?.load("https://m.youtube.com")
-        case "Wiki": active?.load("https://pt.wikipedia.org")
+        case "Twitch": active?.load("https://m.twitch.tv")
+        case "Kick": active?.load("https://kick.com")
+        case "Jogos", "fecharHub":
+            hub.isHidden.toggle()
+            if !hub.isHidden { place(hub, 0, 0, 1.1) }
+        case "jogo": toast("Jogo em breve")
         case "Insta": active?.load("https://www.instagram.com")
         case "Teclado": keys.isHidden.toggle()
         case "Voltar": active?.web.goBack()
@@ -621,7 +681,8 @@ class VRController: UIViewController {
         let slow = ProcessInfo.processInfo.thermalState.rawValue >= 2 ? 2 : 1
         if ticks % ((hand == nil ? 4 : 2) * slow) == 0 && !detecting { detect(frame) }
         // a tela em uso atualiza rápido, as outras devagar e só quando visíveis
-        if ticks % (4 * slow) == 0, let a = active, visible(a) { a.refresh() }
+        // durante a pinça, a tela responde mais rápido
+        if ticks % ((pinching ? 2 : 4) * slow) == 0, let a = active, visible(a) { a.refresh() }
         if ticks % (20 * slow) == 0 {
             let o = screens[(ticks / (20 * slow)) % screens.count]
             if o !== active && !o.node.isHidden && visible(o) { o.refresh() }
