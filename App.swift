@@ -62,6 +62,9 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         let skip = "setInterval(function(){var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click()},300)"
         cfg.userContentController.addUserScript(WKUserScript(source: skip, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
+        // se o iOS pausar este vídeo porque outro começou, tenta retomar
+        let keep = "window._want=true;document.addEventListener('pause',function(e){var v=e.target;if(window._want&&!v.ended)setTimeout(function(){v.play()},400)},true)"
+        cfg.userContentController.addUserScript(WKUserScript(source: keep, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500), configuration: cfg)
         let hosts = ["doubleclick\\.net", "googlesyndication\\.com", "googleadservices\\.com", "adservice\\.google", "youtube\\.com/pagead", "youtube\\.com/api/stats/ads", "amazon-adsystem\\.com", "adnxs\\.com", "taboola\\.com", "outbrain\\.com", "criteo\\.com"]
         var rules: [[String: Any]] = hosts.map { ["trigger": ["url-filter": $0], "action": ["type": "block"]] }
@@ -89,6 +92,9 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         video.isHidden = true
         page.addChildNode(video)
         node.addChildNode(key("mover", "bar", 0.3, 0, 0.405))
+        node.addChildNode(key("Play / Pausa", "play", 0.3, -0.34, -0.405))
+        node.addChildNode(key("Pular anúncio", "pular", 0.3, 0, -0.405))
+        node.addChildNode(key("Ver em 2D", "direto", 0.3, 0.34, -0.405))
         node.addChildNode(key("Parede", "Parede", 0.17, -0.47, 0.405))
         node.addChildNode(key("−", "menor", 0.09, -0.31, 0.405))
         node.addChildNode(key("+", "maior", 0.09, -0.21, 0.405))
@@ -164,6 +170,10 @@ class VRController: UIViewController {
     let toasts = [UILabel(), UILabel()]
     let dock = SCNNode()
     let hub = SCNNode()
+    let pong = Pong()
+    var tip: CGPoint?
+    var direct: Screen?
+    let back = UIButton(type: .system)
     let glows = [CAShapeLayer(), CAShapeLayer()]
     var grabbed: SCNNode?
     let keys = SCNNode()
@@ -210,8 +220,8 @@ class VRController: UIViewController {
         }
         for (box, glow) in zip(boxes, glows) {
             glow.fillColor = nil
-            glow.strokeColor = UIColor(red: 0.6, green: 0.85, blue: 1, alpha: 0.35).cgColor
-            glow.lineWidth = 10
+            glow.strokeColor = UIColor(red: 0.6, green: 0.85, blue: 1, alpha: 0.25).cgColor
+            glow.lineWidth = 28
             glow.lineCap = .round
             glow.lineJoin = .round
             box.layer.addSublayer(glow)
@@ -261,6 +271,30 @@ class VRController: UIViewController {
         CATransaction.commit()
     }
 
+    // mostra a página real, sem VR: é onde Twitch e Kick exibem imagem
+    func showDirect(_ s: Screen) {
+        direct = s
+        vr = false
+        view.gestureRecognizers?.forEach { $0.isEnabled = false }
+        s.web.frame = view.bounds.insetBy(dx: 50, dy: 0)
+        view.addSubview(s.web)
+        back.setTitle("✕", for: .normal)
+        back.titleLabel?.font = .boldSystemFont(ofSize: 24)
+        back.frame = CGRect(x: view.bounds.width - 48, y: 8, width: 44, height: 44)
+        back.addTarget(self, action: #selector(closeDirect), for: .touchUpInside)
+        view.addSubview(back)
+    }
+
+    @objc func closeDirect() {
+        guard let s = direct else { return }
+        s.web.frame = CGRect(x: 0, y: 0, width: 800, height: 500)
+        view.insertSubview(s.web, at: 0)
+        back.removeFromSuperview()
+        view.gestureRecognizers?.forEach { $0.isEnabled = true }
+        direct = nil
+        vr = true
+    }
+
     func buildMenus() {
         let apps: [(String, String, UIColor)] = [("Google", "magnifyingglass", blue), ("YouTube", "play.fill", .systemRed), ("Twitch", "bubble.left.fill", .systemPurple), ("Kick", "k.square.fill", .systemGreen), ("Jogos", "gamecontroller.fill", .systemIndigo), ("Insta", "camera.fill", .systemPink),
             ("Teclado", "keyboard", .systemPurple), ("Voltar", "arrow.left", glass), ("Nova", "plus", .systemGreen), ("Centro", "scope", .systemOrange), ("Lentes", "eyeglasses", glass), ("VR", "visionpro", glass), ("Leve", "bolt.fill", .systemTeal)]
@@ -283,12 +317,13 @@ class VRController: UIViewController {
         hub.addChildNode(panel(0.9, 0.5, glass, "base"))
         hub.addChildNode(key("GAME HUB", "base", 0.45, 0, 0.18, .clear))
         for (i, g) in [("Ping-pong", "circle.fill"), ("Blocos", "cube.fill"), ("Sinuca", "8.circle.fill")].enumerated() {
-            hub.addChildNode(key(g.0, "jogo", 0.25, Float(i - 1) * 0.28, -0.03, .systemIndigo, g.1, 0.25))
+            hub.addChildNode(key(g.0, i == 0 ? "pong" : "jogo", 0.25, Float(i - 1) * 0.28, -0.03, .systemIndigo, g.1, 0.25))
         }
         hub.addChildNode(key("Fechar", "fecharHub", 0.17, 0.32, 0.18))
         hub.addChildNode(grip(-0.28))
         hub.isHidden = true
         left.scene.rootNode.addChildNode(hub)
+        left.scene.rootNode.addChildNode(pong.node)
         left.scene.rootNode.addChildNode(dock)
         left.scene.rootNode.addChildNode(keys)
     }
@@ -443,6 +478,7 @@ class VRController: UIViewController {
             var point: CGPoint?
             var ratio: CGFloat = 1
             var fingers: [[CGPoint]] = []
+            var pointer: CGPoint?
             if let o = req.results?.first {
                 func get(_ j: VNHumanHandPoseObservation.JointName) -> CGPoint? {
                     guard let p = try? o.recognizedPoint(j), p.confidence > 0.2 else { return nil }
@@ -451,6 +487,12 @@ class VRController: UIViewController {
                 }
                 let chains: [[VNHumanHandPoseObservation.JointName]] = [[.wrist, .thumbCMC, .thumbMP, .thumbIP, .thumbTip], [.wrist, .indexMCP, .indexPIP, .indexDIP, .indexTip], [.wrist, .middleMCP, .middlePIP, .middleDIP, .middleTip], [.wrist, .ringMCP, .ringPIP, .ringDIP, .ringTip], [.wrist, .littleMCP, .littlePIP, .littleDIP, .littleTip]]
                 fingers = chains.map { $0.compactMap { get($0) } }
+                // só o indicador esticado = rolagem
+                func open(_ t: VNHumanHandPoseObservation.JointName, _ m: VNHumanHandPoseObservation.JointName) -> Bool? {
+                    guard let w = get(.wrist), let a = get(t), let b = get(m) else { return nil }
+                    return hypot(a.x - w.x, a.y - w.y) > hypot(b.x - w.x, b.y - w.y) * 1.15
+                }
+                if open(.indexTip, .indexPIP) == true && open(.middleTip, .middlePIP) == false && open(.ringTip, .ringPIP) != true { pointer = get(.indexTip) }
                 if let a = get(.thumbTip), let b = get(.indexTip), let c = get(.wrist), let d = get(.indexMCP) {
                     point = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
                     ratio = hypot(a.x - b.x, a.y - b.y) / max(hypot(c.x - d.x, c.y - d.y), 1)
@@ -459,7 +501,12 @@ class VRController: UIViewController {
             DispatchQueue.main.async {
                 self.detecting = false
                 self.aura(fingers)
-                self.update(point, ratio)
+                if !self.pinching, let t = pointer {
+                    self.scroll(t)
+                } else {
+                    self.tip = nil
+                    self.update(point, ratio)
+                }
             }
         }
     }
@@ -554,6 +601,17 @@ class VRController: UIViewController {
         stick(s, aim)
     }
 
+    func scroll(_ t: CGPoint) {
+        lastSeen = CACurrentMediaTime()
+        hand = t
+        if let old = tip, let n = left.hitTest(t, options: [.categoryBitMask: 1]).first?.node, n.name == "web",
+           let s = screens.first(where: { $0.node === n.parent }) {
+            active = s
+            s.js("window.scrollBy(0,\((old.y - t.y) * 3.5))")
+        }
+        tip = t
+    }
+
     func press(_ p: CGPoint) {
         guard let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, let name = h.node.name else { return }
         let owner = screens.first { $0.node === h.node.parent }
@@ -573,6 +631,14 @@ class VRController: UIViewController {
             hub.isHidden.toggle()
             if !hub.isHidden { place(hub, 0, 0, 1.1) }
         case "jogo": toast("Jogo em breve")
+        case "pong":
+            hub.isHidden = true
+            place(pong.node, 0, 0, 1.1)
+            pong.open()
+        case "sair": pong.close()
+        case "play": owner?.js("var v=document.querySelector('video');if(v){window._want=v.paused;v.paused?v.play():v.pause()}")
+        case "pular": owner?.js("var v=document.querySelector('video');if(v&&document.querySelector('.ad-showing'))v.currentTime=v.duration;var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click()")
+        case "direto": if let s = owner { showDirect(s) }
         case "Insta": active?.load("https://www.instagram.com")
         case "Teclado": keys.isHidden.toggle()
         case "Voltar": active?.web.goBack()
@@ -689,6 +755,9 @@ class VRController: UIViewController {
         }
         if ticks % (light ? 6 : 3) == 0, let a = active, !a.node.isHidden { a.frameVideo() }
         gamepad()
+        var x: Float?
+        if let p = hand, let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, h.node === pong.node { x = Float(h.localCoordinates.x) }
+        pong.step(x)
         let p = hand ?? middle()
         var node = left.hitTest(p, options: [.categoryBitMask: 1]).first?.node
         if node?.name == "web" || node?.name == "base" { node = nil }
