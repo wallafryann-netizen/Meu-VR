@@ -63,7 +63,7 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         cfg.userContentController.addUserScript(WKUserScript(source: skip, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
         // se o iOS pausar este vídeo porque outro começou, tenta retomar
-        let keep = "window._want=true;document.addEventListener('pause',function(e){var v=e.target;if(window._want&&!v.ended)setTimeout(function(){v.play()},400)},true)"
+        let keep = "try{navigator.audioSession.type='ambient'}catch(e){};window._want=true;document.addEventListener('pause',function(e){var v=e.target;if(window._want&&!v.ended)setTimeout(function(){v.play()},400)},true)"
         cfg.userContentController.addUserScript(WKUserScript(source: keep, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500), configuration: cfg)
         let hosts = ["doubleclick\\.net", "googlesyndication\\.com", "googleadservices\\.com", "adservice\\.google", "youtube\\.com/pagead", "youtube\\.com/api/stats/ads", "amazon-adsystem\\.com", "adnxs\\.com", "taboola\\.com", "outbrain\\.com", "criteo\\.com"]
@@ -83,6 +83,9 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
     var full = false
     let video = panel(1, 1, UIColor.black, "video")
     var videoBusy = false
+    var desktop = false
+    var warned = false
+    var onBlocked: (() -> Void)?
     override init() {
         super.init()
         web.navigationDelegate = self
@@ -94,7 +97,8 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         node.addChildNode(key("mover", "bar", 0.3, 0, 0.405))
         node.addChildNode(key("Play / Pausa", "play", 0.3, -0.34, -0.405))
         node.addChildNode(key("Pular anúncio", "pular", 0.3, 0, -0.405))
-        node.addChildNode(key("Ver em 2D", "direto", 0.3, 0.34, -0.405))
+        node.addChildNode(key("Cinema VR", "direto", 0.3, 0.34, -0.405))
+        node.addChildNode(key("Modo PC", "pc", 0.2, 0, -0.5))
         node.addChildNode(key("Parede", "Parede", 0.17, -0.47, 0.405))
         node.addChildNode(key("−", "menor", 0.09, -0.31, 0.405))
         node.addChildNode(key("+", "maior", 0.09, -0.21, 0.405))
@@ -105,10 +109,14 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
     func frameVideo() {
         if videoBusy { return }
         videoBusy = true
-        let code = "(function(){var v=[].find.call(document.querySelectorAll('video'),function(v){return v.videoWidth&&v.currentTime>0});if(!v)return null;var r=v.getBoundingClientRect();var k=Math.min(r.width/v.videoWidth,r.height/v.videoHeight);var w=v.videoWidth*k,h=v.videoHeight*k;var c=window._c||(window._c=document.createElement('canvas'));c.width=480;c.height=Math.round(480*h/w);try{c.getContext('2d').drawImage(v,0,0,c.width,c.height);return [c.toDataURL('image/jpeg',0.5),(r.left+r.width/2)/innerWidth,(r.top+r.height/2)/innerHeight,w/innerWidth,h/innerHeight]}catch(e){return null}})()"
+        let code = "(function(){var v=[].find.call(document.querySelectorAll('video'),function(v){return v.videoWidth&&v.currentTime>0});if(!v)return null;var r=v.getBoundingClientRect();var k=Math.min(r.width/v.videoWidth,r.height/v.videoHeight);var w=v.videoWidth*k,h=v.videoHeight*k;var c=window._c||(window._c=document.createElement('canvas'));c.width=480;c.height=Math.round(480*h/w);try{c.getContext('2d').drawImage(v,0,0,c.width,c.height);return [c.toDataURL('image/jpeg',0.5),(r.left+r.width/2)/innerWidth,(r.top+r.height/2)/innerHeight,w/innerWidth,h/innerHeight]}catch(e){return e.name}})()"
         web.evaluateJavaScript(code) { [weak self] result, _ in
             guard let self = self else { return }
             self.videoBusy = false
+            if result is String, !self.warned {
+                self.warned = true
+                self.onBlocked?()
+            }
             guard let a = result as? [Any], a.count == 5, let url = a[0] as? String,
                   let text = url.split(separator: ",").last, let data = Data(base64Encoded: String(text)), let img = UIImage(data: data),
                   let plane = self.video.geometry as? SCNPlane else { self.video.isHidden = true; return }
@@ -134,11 +142,15 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         if let u = URL(string: s) { web.load(URLRequest(url: u)) }
     }
     // links e vídeos ficam no app, sem abrir o YouTube ou outros apps
-    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
+        let host = navigationAction.request.url?.host ?? ""
+        let pc = desktop || host.contains("twitch.tv") || host.contains("kick.com")
+        preferences.preferredContentMode = pc ? .desktop : .mobile
+        webView.customUserAgent = pc ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15" : nil
         let scheme = navigationAction.request.url?.scheme ?? ""
-        if !["http", "https", "about", "blob", "data"].contains(scheme) { return .cancel }
+        if !["http", "https", "about", "blob", "data"].contains(scheme) { return (.cancel, preferences) }
         // "permitir sem abrir o app correspondente"
-        return WKNavigationActionPolicy(rawValue: WKNavigationActionPolicy.allow.rawValue + 2) ?? .allow
+        return (WKNavigationActionPolicy(rawValue: WKNavigationActionPolicy.allow.rawValue + 2) ?? .allow, preferences)
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         webView.load(navigationAction.request)
@@ -173,6 +185,7 @@ class VRController: UIViewController {
     let pong = Pong()
     var tip: CGPoint?
     var direct: Screen?
+    var twin: WKWebView?
     let back = UIButton(type: .system)
     let glows = [CAShapeLayer(), CAShapeLayer()]
     var grabbed: SCNNode?
@@ -220,8 +233,8 @@ class VRController: UIViewController {
         }
         for (box, glow) in zip(boxes, glows) {
             glow.fillColor = nil
-            glow.strokeColor = UIColor(red: 0.6, green: 0.85, blue: 1, alpha: 0.25).cgColor
-            glow.lineWidth = 28
+            glow.strokeColor = UIColor(red: 0.6, green: 0.85, blue: 1, alpha: 0.9).cgColor
+            glow.lineWidth = 2
             glow.lineCap = .round
             glow.lineJoin = .round
             box.layer.addSublayer(glow)
@@ -276,8 +289,20 @@ class VRController: UIViewController {
         direct = s
         vr = false
         view.gestureRecognizers?.forEach { $0.isEnabled = false }
-        s.web.frame = view.bounds.insetBy(dx: 50, dy: 0)
+        let w = view.bounds.width / 2, h = view.bounds.height
+        s.web.frame = CGRect(x: 30, y: 0, width: w - 34, height: h)
         view.addSubview(s.web)
+        // segunda cópia, sem som, para o outro olho
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.userContentController.addUserScript(WKUserScript(source: "setInterval(function(){document.querySelectorAll('video').forEach(function(v){v.muted=true;if(v.paused)v.play()})},700)", injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+        if s.web.customUserAgent?.isEmpty == false { cfg.defaultWebpagePreferences.preferredContentMode = .desktop }
+        let t = WKWebView(frame: CGRect(x: w + 4, y: 0, width: w - 34, height: h), configuration: cfg)
+        t.customUserAgent = s.web.customUserAgent
+        if let u = s.web.url { t.load(URLRequest(url: u)) }
+        view.addSubview(t)
+        twin = t
         back.setTitle("✕", for: .normal)
         back.titleLabel?.font = .boldSystemFont(ofSize: 24)
         back.frame = CGRect(x: view.bounds.width - 48, y: 8, width: 44, height: 44)
@@ -290,9 +315,26 @@ class VRController: UIViewController {
         s.web.frame = CGRect(x: 0, y: 0, width: 800, height: 500)
         view.insertSubview(s.web, at: 0)
         back.removeFromSuperview()
+        twin?.removeFromSuperview()
+        twin = nil
         view.gestureRecognizers?.forEach { $0.isEnabled = true }
         direct = nil
         vr = true
+    }
+
+    func gameIcon(_ emoji: String, _ title: String, _ color: UIColor) -> UIImage {
+        let size = CGSize(width: 400, height: 400)
+        return UIGraphicsImageRenderer(size: size).image { c in
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 90).addClip()
+            let colors = [color.cgColor, UIColor(white: 0.08, alpha: 1).cgColor] as CFArray
+            if let g = CGGradient(colorsSpace: nil, colors: colors, locations: nil) {
+                c.cgContext.drawLinearGradient(g, start: .zero, end: CGPoint(x: 400, y: 400), options: [])
+            }
+            (emoji as NSString).draw(at: CGPoint(x: 100, y: 45), withAttributes: [.font: UIFont.systemFont(ofSize: 190)])
+            let a: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 58, weight: .heavy), .foregroundColor: UIColor.white]
+            let w = (title as NSString).size(withAttributes: a).width
+            (title as NSString).draw(at: CGPoint(x: (400 - w) / 2, y: 295), withAttributes: a)
+        }
     }
 
     func buildMenus() {
@@ -321,6 +363,10 @@ class VRController: UIViewController {
         }
         hub.addChildNode(key("Fechar", "fecharHub", 0.17, 0.32, 0.18))
         hub.addChildNode(grip(-0.28))
+        let cards: [(String, String, UIColor)] = [("🏓", "Ping-pong", .systemRed), ("🎵", "Blocos", .systemPurple), ("🎱", "Sinuca", .systemGreen)]
+        for (n, c) in zip(hub.childNodes.filter { $0.name == "pong" || $0.name == "jogo" }, cards) {
+            n.geometry?.firstMaterial?.diffuse.contents = gameIcon(c.0, c.1, c.2)
+        }
         hub.isHidden = true
         left.scene.rootNode.addChildNode(hub)
         left.scene.rootNode.addChildNode(pong.node)
@@ -441,6 +487,7 @@ class VRController: UIViewController {
         s.load("https://www.google.com")
         left.scene.rootNode.addChildNode(s.node)
         screens.append(s)
+        s.onBlocked = { [weak self] in self?.toast("Este vídeo bloqueia a cópia: toque em Cinema VR") }
         active = s
         side(s, 0)
         toast("Telas abertas: \(screens.count) de 3")
@@ -622,10 +669,10 @@ class VRController: UIViewController {
         case "web":
             let x = (h.localCoordinates.x / 1.12 + 0.5) * 800
             let y = (0.5 - h.localCoordinates.y / 0.7) * 500
-            active?.js("var e=document.elementFromPoint(\(x),\(y));if(e){e.click();e.focus()}")
+            active?.js("var e=document.elementFromPoint(\(x)*innerWidth/800,\(y)*innerHeight/500);if(e){(e.closest('a,button,[role=button]')||e).click();e.focus()}")
         case "Google": active?.load("https://www.google.com")
         case "YouTube": active?.load("https://m.youtube.com")
-        case "Twitch": active?.load("https://m.twitch.tv")
+        case "Twitch": active?.load("https://www.twitch.tv")
         case "Kick": active?.load("https://kick.com")
         case "Jogos", "fecharHub":
             hub.isHidden.toggle()
@@ -633,11 +680,18 @@ class VRController: UIViewController {
         case "jogo": toast("Jogo em breve")
         case "pong":
             hub.isHidden = true
-            place(pong.node, 0, 0, 1.1)
+            place(pong.node, 0, -0.35, 1.4)
             pong.open()
         case "sair": pong.close()
         case "play": owner?.js("var v=document.querySelector('video');if(v){window._want=v.paused;v.paused?v.play():v.pause()}")
         case "pular": owner?.js("var v=document.querySelector('video');if(v&&document.querySelector('.ad-showing'))v.currentTime=v.duration;var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click()")
+        case "pc":
+            if let o = owner {
+                o.desktop.toggle()
+                o.warned = false
+                o.web.reload()
+                toast(o.desktop ? "Modo computador" : "Modo celular")
+            }
         case "direto": if let s = owner { showDirect(s) }
         case "Insta": active?.load("https://www.instagram.com")
         case "Teclado": keys.isHidden.toggle()
@@ -756,7 +810,7 @@ class VRController: UIViewController {
         if ticks % (light ? 6 : 3) == 0, let a = active, !a.node.isHidden { a.frameVideo() }
         gamepad()
         var x: Float?
-        if let p = hand, let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, h.node === pong.node { x = Float(h.localCoordinates.x) }
+        if let p = hand, let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, h.node === pong.pad { x = Float(h.localCoordinates.x) }
         pong.step(x)
         let p = hand ?? middle()
         var node = left.hitTest(p, options: [.categoryBitMask: 1]).first?.node
