@@ -53,6 +53,13 @@ func key(_ title: String, _ name: String, _ w: CGFloat, _ x: Float, _ y: Float, 
     return n
 }
 
+func pillImage() -> UIImage {
+    return UIGraphicsImageRenderer(size: CGSize(width: 300, height: 90)).image { _ in
+        UIColor(white: 1, alpha: 0.8).setFill()
+        UIBezierPath(roundedRect: CGRect(x: 30, y: 33, width: 240, height: 24), cornerRadius: 12).fill()
+    }
+}
+
 final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
     let web: WKWebView = {
         let cfg = WKWebViewConfiguration()
@@ -65,7 +72,9 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         // se o iOS pausar este vídeo porque outro começou, tenta retomar
         let keep = "try{navigator.audioSession.type='ambient'}catch(e){};window._want=true;document.addEventListener('pause',function(e){var v=e.target;if(window._want&&!v.ended)setTimeout(function(){v.play()},400)},true)"
         cfg.userContentController.addUserScript(WKUserScript(source: keep, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 500), configuration: cfg)
+        let mse = "if(/kick\\.com|twitch\\.tv/.test(location.host)){var o=HTMLMediaElement.prototype.canPlayType;HTMLMediaElement.prototype.canPlayType=function(t){return /mpegurl/i.test(t)?'':o.call(this,t)};if(!window.MediaSource&&window.ManagedMediaSource){window.MediaSource=window.ManagedMediaSource;document.addEventListener('loadstart',function(e){e.target.disableRemotePlayback=true},true)}}"
+        cfg.userContentController.addUserScript(WKUserScript(source: mse, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 400), configuration: cfg)
         let hosts = ["doubleclick\\.net", "googlesyndication\\.com", "googleadservices\\.com", "adservice\\.google", "youtube\\.com/pagead", "youtube\\.com/api/stats/ads", "amazon-adsystem\\.com", "adnxs\\.com", "taboola\\.com", "outbrain\\.com", "criteo\\.com"]
         var rules: [[String: Any]] = hosts.map { ["trigger": ["url-filter": $0], "action": ["type": "block"]] }
         rules.append(["trigger": ["url-filter": ".*"], "action": ["type": "css-display-none", "selector": ".adsbygoogle, ins.adsbygoogle, #tads, ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, ytm-companion-ad-renderer, ytd-ad-slot-renderer"]])
@@ -100,7 +109,9 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         video.categoryBitMask = 2
         video.isHidden = true
         page.addChildNode(video)
-        node.addChildNode(key("mover", "bar", 0.3, 0, 0.405))
+        let top = panel(0.3, 0.09, pillImage(), "bar")
+        top.position = SCNVector3(0, 0.405, 0.02)
+        node.addChildNode(top)
         node.addChildNode(key("Play / Pausa", "play", 0.26, -0.42, -0.405))
         node.addChildNode(key("Pular anúncio", "pular", 0.26, -0.14, -0.405))
         node.addChildNode(key("Cinema VR", "cinema", 0.26, 0.14, -0.405))
@@ -323,7 +334,7 @@ class VRController: UIViewController {
 
     @objc func closeDirect() {
         guard let s = direct else { return }
-        s.web.frame = CGRect(x: 0, y: 0, width: 800, height: 500)
+        s.web.frame = CGRect(x: 0, y: 0, width: 640, height: 400)
         view.insertSubview(s.web, at: 0)
         back.removeFromSuperview()
         view.gestureRecognizers?.forEach { $0.isEnabled = true }
@@ -507,6 +518,9 @@ class VRController: UIViewController {
 
     func toast(_ s: String) {
         toasts.forEach { $0.text = s }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.toasts.forEach { if $0.text == s { $0.text = "" } }
+        }
     }
 
     func middle() -> CGPoint { CGPoint(x: left.bounds.midX, y: left.bounds.midY) }
@@ -661,11 +675,12 @@ class VRController: UIViewController {
             pinching = true
             opened = 0
             pinchTime = time
-            start = now
+            let aim = trail.first { time - $0.t < 0.18 }?.p ?? now
+            start = aim
             last = now
             dragged = false
             moving = nil
-            target = left.hitTest(now, options: [.categoryBitMask: 1]).first?.node
+            target = left.hitTest(aim, options: [.categoryBitMask: 1]).first?.node
             grabbed = nil
             if let n = target, n.name == "bar" { moving = screens.first { $0.node === n.parent } }
             if let n = target, n.name == "grip" || (n.name == "base" && (n.parent === dock || n.parent === hub)) { grabbed = n.parent }
@@ -740,7 +755,12 @@ class VRController: UIViewController {
         case "web":
             let x = (h.localCoordinates.x / 1.12 + 0.5) * 800
             let y = (0.5 - h.localCoordinates.y / 0.7) * 500
-            active?.js("var e=document.elementFromPoint(\(x)*innerWidth/800,\(y)*innerHeight/500);if(e){(e.closest('a,button,[role=button]')||e).click();e.focus()}")
+            let tap = "(function(x,y){var q='a,button,input,textarea,select,[role=button],[onclick]';var e=null;[0,12,24,36].some(function(r){return [[0,0],[1,0],[-1,0],[0,1],[0,-1]].some(function(d){var n=document.elementFromPoint(x+d[0]*r,y+d[1]*r);e=e||n;var c=n&&n.closest(q);if(c){e=c;return true}return false})});if(!e)return '';e.click();e.focus();return e.tagName})(\(x)*innerWidth/800,\(y)*innerHeight/500)"
+            active?.web.evaluateJavaScript(tap) { [weak self] r, _ in
+                guard let self = self, let tag = r as? String, tag == "INPUT" || tag == "TEXTAREA", self.keys.isHidden else { return }
+                self.keys.isHidden = false
+                self.place(self.keys, 0, -0.3, 1.0)
+            }
         case "Google": active?.load("https://www.google.com")
         case "YouTube": active?.load("https://m.youtube.com")
         case "Twitch": active?.load("https://www.twitch.tv")
@@ -880,7 +900,11 @@ class VRController: UIViewController {
             let o = screens[(ticks / (20 * slow)) % screens.count]
             if o !== active && !o.node.isHidden && visible(o) { o.refresh() }
         }
-        if ticks % (light ? 6 : 3) == 0, let a = cine ?? active, cine != nil || !a.node.isHidden { a.frameVideo() }
+        let every = light ? 4 : 2
+        if ticks % every == 0 {
+            let list = cine.map { [$0] } ?? screens.filter { !$0.node.isHidden && visible($0) }
+            if !list.isEmpty { list[(ticks / every) % list.count].frameVideo() }
+        }
         gamepad()
         var x: Float?
         if let p = hand, let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, h.node === pong.pad { x = Float(h.localCoordinates.x) }
