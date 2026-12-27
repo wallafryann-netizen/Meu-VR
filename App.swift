@@ -188,10 +188,15 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         busy = true
         let c = WKSnapshotConfiguration()
         c.afterScreenUpdates = false
-        c.snapshotWidth = 427
+        c.snapshotWidth = 320
         web.takeSnapshot(with: c) { [weak self] img, _ in
-            if let img = img { self?.page.geometry?.firstMaterial?.diffuse.contents = img }
-            self?.busy = false
+            DispatchQueue.global(qos: .userInitiated).async {
+                let ready = img?.preparingForDisplay() ?? img
+                DispatchQueue.main.async {
+                    if let ready = ready { self?.page.geometry?.firstMaterial?.diffuse.contents = ready }
+                    self?.busy = false
+                }
+            }
         }
     }
 }
@@ -226,7 +231,9 @@ class VRController: UIViewController {
     var placed = false
     var ticks = 0
     var lens = 1
-    let status = [UILabel(), UILabel()]
+    let status = panel(0.46, 0.06, UIColor.clear, "base")
+    var frames = 0
+    var since = 0.0
     var light = false
     var saved: simd_float4x4?
 
@@ -283,19 +290,14 @@ class VRController: UIViewController {
         }
         view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap(_:))))
         view.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(hold(_:))))
+        left.contentScaleFactor = 2
+        right.contentScaleFactor = 2
         left.antialiasingMode = .none
         right.antialiasingMode = .none
         UIDevice.current.isBatteryMonitoringEnabled = true
-        for l in status {
-            l.textColor = .white
-            l.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-            l.textAlignment = .center
-            l.backgroundColor = UIColor(white: 0, alpha: 0.45)
-            l.layer.cornerRadius = 9
-            l.clipsToBounds = true
-            view.addSubview(l)
-        }
         buildMenus()
+        status.position = SCNVector3(0, 0.12, 0.02)
+        dock.addChildNode(status)
         buildCinema()
         dock.scale = SCNVector3(0.75, 0.75, 0.75)
         addScreen()
@@ -520,10 +522,10 @@ class VRController: UIViewController {
         boxes[0].frame = a
         boxes[1].frame = b
         boxes[1].isHidden = !vr
-        left.frame = boxes[0].bounds
-        right.frame = boxes[1].bounds
+        if left.frame != boxes[0].bounds { left.frame = boxes[0].bounds }
+        if right.frame != boxes[1].bounds { right.frame = boxes[1].bounds }
         for (i, v) in boxes.enumerated() {
-            v.layer.cornerRadius = vr ? 36 : 0
+            v.layer.cornerRadius = 0
             toasts[i].frame = CGRect(x: v.frame.minX, y: v.frame.minY + 8, width: v.frame.width, height: 18)
             toasts[i].isHidden = v.isHidden
         }
@@ -897,16 +899,17 @@ class VRController: UIViewController {
 
     @objc func tick() {
         layout()
-        for (l, box) in zip(status, boxes) {
-            l.frame = CGRect(x: box.frame.maxX - 128, y: box.frame.minY + 30, width: 100, height: 18)
-            l.isHidden = box.isHidden || direct != nil
-        }
-        if ticks % 60 == 0 {
+        frames += 1
+        let time = CACurrentMediaTime()
+        if time - since >= 2 {
+            let fps = since == 0 ? 0 : Int(Double(frames) / (time - since))
+            frames = 0
+            since = time
             let f = DateFormatter()
             f.dateFormat = "HH:mm"
             let level = UIDevice.current.batteryLevel
-            let text = f.string(from: Date()) + (level < 0 ? "" : "  •  \(Int(level * 100))%")
-            status.forEach { $0.text = text }
+            let text = f.string(from: Date()) + (level < 0 ? "" : "  •  \(Int(level * 100))%") + (fps > 0 ? "  •  \(fps) fps" : "")
+            status.geometry?.firstMaterial?.diffuse.contents = art(690, 90, text, nil, glass)
         }
         guard let frame = left.session.currentFrame else { return }
         ticks += 1
@@ -916,10 +919,10 @@ class VRController: UIViewController {
         }
         // com o iPhone quente, trabalha pela metade
         let slow = ProcessInfo.processInfo.thermalState.rawValue >= 2 ? 2 : 1
-        if ticks % ((hand == nil ? 6 : 3) * slow) == 0 && !detecting { detect(frame) }
+        if ticks % ((hand == nil ? 4 : 2) * slow) == 0 && !detecting { detect(frame) }
         // a tela em uso atualiza rápido, as outras devagar e só quando visíveis
         // durante a pinça, a tela responde mais rápido
-        if let a = active, visible(a), ticks % ((pinching ? 3 : (a.video.isHidden ? 6 : 16)) * slow) == 0 { a.refresh() }
+        if let a = active, visible(a), ticks % ((pinching ? 2 : (a.video.isHidden ? 3 : 10)) * slow) == 0 { a.refresh() }
         if ticks % (20 * slow) == 0 && !screens.isEmpty {
             let o = screens[(ticks / (20 * slow)) % screens.count]
             if o !== active && !o.node.isHidden && visible(o) { o.refresh() }
@@ -931,7 +934,7 @@ class VRController: UIViewController {
         }
         gamepad()
         var x: Float?
-        if let p = hand, let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, h.node === pong.pad { x = Float(h.localCoordinates.x) }
+        if !pong.node.isHidden, let p = hand, let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, h.node === pong.pad { x = Float(h.localCoordinates.x) }
         pong.step(x)
         let p = hand ?? middle()
         var node = left.hitTest(p, options: [.categoryBitMask: 1]).first?.node
