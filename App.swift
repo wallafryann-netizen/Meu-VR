@@ -225,6 +225,7 @@ class VRController: UIViewController {
     let dock = SCNNode()
     let hub = SCNNode()
     let pong = Pong()
+    let fps = Fps()
     var tip: CGPoint?
     var direct: Screen?
     let cinema = SCNNode()
@@ -470,6 +471,8 @@ class VRController: UIViewController {
         }
         hub.addChildNode(key("Fechar", "fecharHub", 0.17, 0.32, 0.18))
         hub.addChildNode(grip(-0.28))
+        hub.addChildNode(key("CAÇA ALIEN (tiro)", "fps", 0.7, 0, -0.2, .systemOrange))
+        left.scene.rootNode.addChildNode(fps.root)
         let cards: [(String, String, UIColor)] = [("🏓", "Ping-pong", .systemRed), ("🎵", "Blocos", .systemPurple), ("🎱", "Sinuca", .systemGreen)]
         for (n, c) in zip(hub.childNodes.filter { $0.name == "pong" || $0.name == "jogo" }, cards) {
             n.geometry?.firstMaterial?.diffuse.contents = gameIcon(c.0, c.1, c.2)
@@ -797,6 +800,19 @@ class VRController: UIViewController {
             hub.isHidden.toggle()
             if !hub.isHidden { place(hub, 0, 0, 1.1) }
         case "jogo": toast("Jogo em breve")
+        case "fps":
+            guard let pov = left.pointOfView else { return }
+            exitCinema()
+            exitFull()
+            pong.close()
+            (screens.map { $0.node } + [dock, hub, keys]).forEach { $0.isHidden = true }
+            screens.forEach { $0.js("window._want=false;document.querySelectorAll('video').forEach(function(v){v.pause()})") }
+            fps.start(pov)
+        case _ where name.hasPrefix("fps"):
+            if let pov = left.pointOfView, !fps.tap(name, pov) {
+                screens.forEach { $0.node.isHidden = false }
+                dock.isHidden = false
+            }
         case "pong":
             hub.isHidden = true
             place(pong.node, 0, -0.35, 1.4)
@@ -949,6 +965,10 @@ class VRController: UIViewController {
         var x: Float?
         if !pong.node.isHidden, let p = hand, let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, h.node === pong.pad { x = Float(h.localCoordinates.x) }
         pong.step(x)
+        if fps.active, let pov = left.pointOfView {
+            let button = GCController.controllers().first?.extendedGamepad?.buttonA.isPressed ?? false
+            fps.step(pov, trigger: pinching || button)
+        }
         let p = hand ?? middle()
         var node = left.hitTest(p, options: [.categoryBitMask: 1]).first?.node
         if node?.name == "web" || node?.name == "base" { node = nil }

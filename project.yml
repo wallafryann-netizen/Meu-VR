@@ -7,7 +7,7 @@ targets:
     platform: iOS
     scheme: {}
     deploymentTarget: "16.0"
-    sources: [App.swift, Pong.swift, Assets.xcassets]
+    sources: [App.swift, Pong.swift, Fps.swift, Assets.xcassets]
     info:
       path: Info.plist
       properties:
