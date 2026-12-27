@@ -127,10 +127,11 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
     func frameVideo() {
         if videoBusy { return }
         videoBusy = true
-        let code = "(function(){var v=Array.from(document.querySelectorAll('video')).filter(function(v){return v.videoWidth&&v.currentTime>0}).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight})[0];if(!v)return null;var r=v.getBoundingClientRect();var k=Math.min(r.width/v.videoWidth,r.height/v.videoHeight);var w=v.videoWidth*k,h=v.videoHeight*k;var c=window._c||(window._c=document.createElement('canvas'));c.width=480;c.height=Math.round(480*h/w);try{var g=c.getContext('2d');g.drawImage(v,0,0,c.width,c.height);var d=g.getImageData(c.width>>1,c.height>>1,8,8).data;if(!d.some(function(n,i){return i%4<3&&n>0}))return null;return [c.toDataURL('image/jpeg',0.5),(r.left+r.width/2)/innerWidth,(r.top+r.height/2)/innerHeight,w/innerWidth,h/innerHeight]}catch(e){return e.name}})()"
+        let code = "(function(){var v=Array.from(document.querySelectorAll('video')).filter(function(v){return v.videoWidth&&v.currentTime>0}).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight})[0];if(!v)return null;if(v.paused&&window._lt===v.currentTime)return 0;window._lt=v.currentTime;var r=v.getBoundingClientRect();var k=Math.min(r.width/v.videoWidth,r.height/v.videoHeight);var w=v.videoWidth*k,h=v.videoHeight*k;var c=window._c||(window._c=document.createElement('canvas'));c.width=426;c.height=Math.round(426*h/w);try{var g=c.getContext('2d');g.drawImage(v,0,0,c.width,c.height);var u=c.toDataURL('image/jpeg',0.45);if(u.length<3500)return null;return [u,(r.left+r.width/2)/innerWidth,(r.top+r.height/2)/innerHeight,w/innerWidth,h/innerHeight]}catch(e){return e.name}})()"
         web.evaluateJavaScript(code) { [weak self] result, _ in
             guard let self = self else { return }
             self.videoBusy = false
+            if (result as? Int) == 0 { return }
             if result is String, !self.warned {
                 self.warned = true
                 self.onBlocked?()
@@ -139,7 +140,7 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
                   let text = url.split(separator: ",").last, let data = Data(base64Encoded: String(text)), let img = UIImage(data: data),
                   let plane = self.video.geometry as? SCNPlane else {
                 self.misses += 1
-                if self.misses > 20 { self.video.isHidden = true }
+                if self.misses > 60 { self.video.isHidden = true }
                 return
             }
             self.misses = 0
@@ -225,6 +226,7 @@ class VRController: UIViewController {
     var placed = false
     var ticks = 0
     var lens = 1
+    let status = [UILabel(), UILabel()]
     var light = false
     var saved: simd_float4x4?
 
@@ -283,6 +285,16 @@ class VRController: UIViewController {
         view.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(hold(_:))))
         left.antialiasingMode = .none
         right.antialiasingMode = .none
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        for l in status {
+            l.textColor = .white
+            l.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+            l.textAlignment = .center
+            l.backgroundColor = UIColor(white: 0, alpha: 0.45)
+            l.layer.cornerRadius = 9
+            l.clipsToBounds = true
+            view.addSubview(l)
+        }
         buildMenus()
         buildCinema()
         dock.scale = SCNVector3(0.75, 0.75, 0.75)
@@ -394,6 +406,7 @@ class VRController: UIViewController {
         exitFull()
         guard let pov = left.pointOfView else { return }
         cine = s
+        s.js("window._lt=-1")
         active = s
         place(cinema, 0, 0, 0)
         cinema.simdPosition = pov.simdWorldPosition
@@ -884,6 +897,17 @@ class VRController: UIViewController {
 
     @objc func tick() {
         layout()
+        for (l, box) in zip(status, boxes) {
+            l.frame = CGRect(x: box.frame.maxX - 128, y: box.frame.minY + 30, width: 100, height: 18)
+            l.isHidden = box.isHidden || direct != nil
+        }
+        if ticks % 60 == 0 {
+            let f = DateFormatter()
+            f.dateFormat = "HH:mm"
+            let level = UIDevice.current.batteryLevel
+            let text = f.string(from: Date()) + (level < 0 ? "" : "  •  \(Int(level * 100))%")
+            status.forEach { $0.text = text }
+        }
         guard let frame = left.session.currentFrame else { return }
         ticks += 1
         if !placed, case .normal = frame.camera.trackingState {
@@ -892,15 +916,15 @@ class VRController: UIViewController {
         }
         // com o iPhone quente, trabalha pela metade
         let slow = ProcessInfo.processInfo.thermalState.rawValue >= 2 ? 2 : 1
-        if ticks % ((hand == nil ? 4 : 2) * slow) == 0 && !detecting { detect(frame) }
+        if ticks % ((hand == nil ? 6 : 3) * slow) == 0 && !detecting { detect(frame) }
         // a tela em uso atualiza rápido, as outras devagar e só quando visíveis
         // durante a pinça, a tela responde mais rápido
-        if ticks % ((pinching ? 2 : 4) * slow) == 0, let a = active, visible(a) { a.refresh() }
+        if let a = active, visible(a), ticks % ((pinching ? 3 : (a.video.isHidden ? 6 : 16)) * slow) == 0 { a.refresh() }
         if ticks % (20 * slow) == 0 && !screens.isEmpty {
             let o = screens[(ticks / (20 * slow)) % screens.count]
             if o !== active && !o.node.isHidden && visible(o) { o.refresh() }
         }
-        let every = light ? 4 : 2
+        let every = light ? 6 : 4
         if ticks % every == 0 {
             let list = cine.map { [$0] } ?? screens.filter { !$0.node.isHidden && visible($0) }
             if !list.isEmpty { list[(ticks / every) % list.count].frameVideo() }
