@@ -3,6 +3,7 @@ import ARKit
 import SceneKit
 import WebKit
 import Vision
+import AVFoundation
 import GameController
 
 @main
@@ -70,7 +71,7 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         cfg.userContentController.addUserScript(WKUserScript(source: skip, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
         // se o iOS pausar este vídeo porque outro começou, tenta retomar
-        let keep = "try{navigator.audioSession.type='ambient'}catch(e){};window._want=true;document.addEventListener('pause',function(e){var v=e.target;if(window._want&&!v.ended)setTimeout(function(){v.play()},400)},true)"
+        let keep = "try{navigator.audioSession.type='ambient'}catch(e){};window._want=true;document.addEventListener('play',function(){try{navigator.audioSession.type='ambient'}catch(e){}},true);document.addEventListener('pause',function(e){var v=e.target;if(window._want&&!v.ended)setTimeout(function(){v.play()},400)},true)"
         cfg.userContentController.addUserScript(WKUserScript(source: keep, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let mse = "if(/kick\\.com|twitch\\.tv/.test(location.host)){var o=HTMLMediaElement.prototype.canPlayType;HTMLMediaElement.prototype.canPlayType=function(t){return /mpegurl/i.test(t)?'':o.call(this,t)};if(!window.MediaSource&&window.ManagedMediaSource){window.MediaSource=window.ManagedMediaSource;document.addEventListener('loadstart',function(e){e.target.disableRemotePlayback=true},true)}}"
         cfg.userContentController.addUserScript(WKUserScript(source: mse, injectionTime: .atDocumentStart, forMainFrameOnly: false))
@@ -117,6 +118,7 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         node.addChildNode(key("Cinema VR", "cinema", 0.26, 0.14, -0.405))
         node.addChildNode(key("Ver em 2D", "direto", 0.26, 0.42, -0.405))
         node.addChildNode(pcButton)
+        node.addChildNode(key("Ativar som", "som", 0.24, 0.38, -0.5))
         node.addChildNode(key("Parede", "Parede", 0.17, -0.47, 0.405))
         node.addChildNode(key("−", "menor", 0.09, -0.31, 0.405))
         node.addChildNode(key("+", "maior", 0.09, -0.21, 0.405))
@@ -127,17 +129,27 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
     func frameVideo() {
         if videoBusy { return }
         videoBusy = true
-        let code = "(function(){var v=Array.from(document.querySelectorAll('video')).filter(function(v){return v.videoWidth&&v.currentTime>0}).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight})[0];if(!v)return null;if(v.paused&&window._lt===v.currentTime)return 0;window._lt=v.currentTime;var r=v.getBoundingClientRect();var k=Math.min(r.width/v.videoWidth,r.height/v.videoHeight);var w=v.videoWidth*k,h=v.videoHeight*k;var c=window._c||(window._c=document.createElement('canvas'));c.width=426;c.height=Math.round(426*h/w);try{var g=c.getContext('2d');g.drawImage(v,0,0,c.width,c.height);var u=c.toDataURL('image/jpeg',0.45);if(u.length<3500)return null;return [u,(r.left+r.width/2)/innerWidth,(r.top+r.height/2)/innerHeight,w/innerWidth,h/innerHeight]}catch(e){return e.name}})()"
+        let code = "(function(){var v=Array.from(document.querySelectorAll('video')).filter(function(v){return v.videoWidth&&v.currentTime>0}).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight})[0];if(!v)return null;if(window._lt===v.currentTime)return 0;window._lt=v.currentTime;var r=v.getBoundingClientRect();var k=Math.min(r.width/v.videoWidth,r.height/v.videoHeight);var w=v.videoWidth*k,h=v.videoHeight*k;var c=window._c||(window._c=document.createElement('canvas'));c.width=640;c.height=Math.round(640*h/w);try{var g=c.getContext('2d');g.drawImage(v,0,0,c.width,c.height);var u=c.toDataURL('image/jpeg',0.6);if(u.length<5000)return null;return [u,(r.left+r.width/2)/innerWidth,(r.top+r.height/2)/innerHeight,w/innerWidth,h/innerHeight]}catch(e){return e.name}})()"
         web.evaluateJavaScript(code) { [weak self] result, _ in
-            guard let self = self else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                var ready: UIImage?
+                if let a = result as? [Any], let url = a.first as? String, let part = url.split(separator: ",").last,
+                   let data = Data(base64Encoded: String(part)) {
+                    let image = UIImage(data: data)
+                    ready = image?.preparingForDisplay() ?? image
+                }
+                DispatchQueue.main.async { self?.apply(result, ready) }
+            }
+        }
+    }
+    func apply(_ result: Any?, _ ready: UIImage?) {
             self.videoBusy = false
             if (result as? Int) == 0 { return }
             if result is String, !self.warned {
                 self.warned = true
                 self.onBlocked?()
             }
-            guard let a = result as? [Any], a.count == 5, let url = a[0] as? String,
-                  let text = url.split(separator: ",").last, let data = Data(base64Encoded: String(text)), let img = UIImage(data: data),
+            guard let a = result as? [Any], a.count == 5, let img = ready,
                   let plane = self.video.geometry as? SCNPlane else {
                 self.misses += 1
                 if self.misses > 60 { self.video.isHidden = true }
@@ -161,7 +173,6 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
             plane.firstMaterial?.diffuse.contents = img
             self.video.position = SCNVector3(Float(x), Float(y), 0.004)
             self.video.isHidden = abs(y) > 0.35
-        }
     }
     func load(_ s: String) {
         if let u = URL(string: s) { web.load(URLRequest(url: u)) }
@@ -188,7 +199,7 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         busy = true
         let c = WKSnapshotConfiguration()
         c.afterScreenUpdates = false
-        c.snapshotWidth = 320
+        c.snapshotWidth = 400
         web.takeSnapshot(with: c) { [weak self] img, _ in
             DispatchQueue.global(qos: .userInitiated).async {
                 let ready = img?.preparingForDisplay() ?? img
@@ -290,11 +301,13 @@ class VRController: UIViewController {
         }
         view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap(_:))))
         view.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(hold(_:))))
-        left.contentScaleFactor = 2
-        right.contentScaleFactor = 2
-        left.antialiasingMode = .none
-        right.antialiasingMode = .none
+        left.contentScaleFactor = 2.25
+        right.contentScaleFactor = 2.25
+        left.antialiasingMode = .multisampling2X
+        right.antialiasingMode = .multisampling2X
         UIDevice.current.isBatteryMonitoringEnabled = true
+        try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
         buildMenus()
         status.position = SCNVector3(0, 0.12, 0.02)
         dock.addChildNode(status)
@@ -790,6 +803,7 @@ class VRController: UIViewController {
             pong.open()
         case "sair": pong.close()
         case "play": owner?.js("var v=document.querySelector('video');if(v){window._want=v.paused;v.paused?v.play():v.pause()}")
+        case "som": owner?.js("try{navigator.audioSession.type='ambient'}catch(e){};document.querySelectorAll('video').forEach(function(v){v.muted=false;v.volume=1;window._want=true;v.play()})")
         case "pular": owner?.js("var v=document.querySelector('video');if(v&&document.querySelector('.ad-showing'))v.currentTime=v.duration;var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click()")
         case "pc":
             if let o = owner {
@@ -927,10 +941,9 @@ class VRController: UIViewController {
             let o = screens[(ticks / (20 * slow)) % screens.count]
             if o !== active && !o.node.isHidden && visible(o) { o.refresh() }
         }
-        let every = light ? 6 : 4
-        if ticks % every == 0 {
+        if ticks % (light ? 4 : 2) == 0 {
             let list = cine.map { [$0] } ?? screens.filter { !$0.node.isHidden && visible($0) }
-            if !list.isEmpty { list[(ticks / every) % list.count].frameVideo() }
+            list.forEach { $0.frameVideo() }
         }
         gamepad()
         var x: Float?
