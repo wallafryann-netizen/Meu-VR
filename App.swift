@@ -83,6 +83,12 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
     var full = false
     let video = panel(1, 1, UIColor.black, "video")
     var videoBusy = false
+    var misses = 0
+    var onFrame: ((UIImage) -> Void)?
+    let pcButton = key("Modo PC: DESLIGADO", "pc", 0.4, 0, -0.5)
+    func showPC(_ on: Bool) {
+        pcButton.geometry?.firstMaterial?.diffuse.contents = art(600, 127, on ? "Modo PC: LIGADO" : "Modo PC: DESLIGADO", nil, on ? .systemGreen : glass)
+    }
     var desktop = false
     var warned = false
     var onBlocked: (() -> Void)?
@@ -95,10 +101,11 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         video.isHidden = true
         page.addChildNode(video)
         node.addChildNode(key("mover", "bar", 0.3, 0, 0.405))
-        node.addChildNode(key("Play / Pausa", "play", 0.3, -0.34, -0.405))
-        node.addChildNode(key("Pular anúncio", "pular", 0.3, 0, -0.405))
-        node.addChildNode(key("Cinema VR", "direto", 0.3, 0.34, -0.405))
-        node.addChildNode(key("Modo PC", "pc", 0.2, 0, -0.5))
+        node.addChildNode(key("Play / Pausa", "play", 0.26, -0.42, -0.405))
+        node.addChildNode(key("Pular anúncio", "pular", 0.26, -0.14, -0.405))
+        node.addChildNode(key("Cinema VR", "cinema", 0.26, 0.14, -0.405))
+        node.addChildNode(key("Ver em 2D", "direto", 0.26, 0.42, -0.405))
+        node.addChildNode(pcButton)
         node.addChildNode(key("Parede", "Parede", 0.17, -0.47, 0.405))
         node.addChildNode(key("−", "menor", 0.09, -0.31, 0.405))
         node.addChildNode(key("+", "maior", 0.09, -0.21, 0.405))
@@ -109,7 +116,7 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
     func frameVideo() {
         if videoBusy { return }
         videoBusy = true
-        let code = "(function(){var v=[].find.call(document.querySelectorAll('video'),function(v){return v.videoWidth&&v.currentTime>0});if(!v)return null;var r=v.getBoundingClientRect();var k=Math.min(r.width/v.videoWidth,r.height/v.videoHeight);var w=v.videoWidth*k,h=v.videoHeight*k;var c=window._c||(window._c=document.createElement('canvas'));c.width=480;c.height=Math.round(480*h/w);try{c.getContext('2d').drawImage(v,0,0,c.width,c.height);return [c.toDataURL('image/jpeg',0.5),(r.left+r.width/2)/innerWidth,(r.top+r.height/2)/innerHeight,w/innerWidth,h/innerHeight]}catch(e){return e.name}})()"
+        let code = "(function(){var v=Array.from(document.querySelectorAll('video')).filter(function(v){return v.videoWidth&&v.currentTime>0}).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight})[0];if(!v)return null;var r=v.getBoundingClientRect();var k=Math.min(r.width/v.videoWidth,r.height/v.videoHeight);var w=v.videoWidth*k,h=v.videoHeight*k;var c=window._c||(window._c=document.createElement('canvas'));c.width=480;c.height=Math.round(480*h/w);try{var g=c.getContext('2d');g.drawImage(v,0,0,c.width,c.height);var d=g.getImageData(c.width>>1,c.height>>1,8,8).data;if(!d.some(function(n,i){return i%4<3&&n>0}))return null;return [c.toDataURL('image/jpeg',0.5),(r.left+r.width/2)/innerWidth,(r.top+r.height/2)/innerHeight,w/innerWidth,h/innerHeight]}catch(e){return e.name}})()"
         web.evaluateJavaScript(code) { [weak self] result, _ in
             guard let self = self else { return }
             self.videoBusy = false
@@ -119,7 +126,13 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             guard let a = result as? [Any], a.count == 5, let url = a[0] as? String,
                   let text = url.split(separator: ",").last, let data = Data(base64Encoded: String(text)), let img = UIImage(data: data),
-                  let plane = self.video.geometry as? SCNPlane else { self.video.isHidden = true; return }
+                  let plane = self.video.geometry as? SCNPlane else {
+                self.misses += 1
+                if self.misses > 20 { self.video.isHidden = true }
+                return
+            }
+            self.misses = 0
+            self.onFrame?(img)
             let n = a.dropFirst().map { CGFloat(($0 as? NSNumber)?.doubleValue ?? 0) }
             var w = n[2] * 1.12, h = n[3] * 0.7
             var x = (n[0] - 0.5) * 1.12, y = (0.5 - n[1]) * 0.7
@@ -146,6 +159,7 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         let host = navigationAction.request.url?.host ?? ""
         let pc = desktop || host.contains("twitch.tv") || host.contains("kick.com")
         preferences.preferredContentMode = pc ? .desktop : .mobile
+        showPC(pc)
         webView.customUserAgent = pc ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15" : nil
         let scheme = navigationAction.request.url?.scheme ?? ""
         if !["http", "https", "about", "blob", "data"].contains(scheme) { return (.cancel, preferences) }
@@ -185,7 +199,9 @@ class VRController: UIViewController {
     let pong = Pong()
     var tip: CGPoint?
     var direct: Screen?
-    var twin: WKWebView?
+    let cinema = SCNNode()
+    let film = panel(3.2, 1.8, UIColor.black, "film")
+    var cine: Screen?
     let back = UIButton(type: .system)
     let glows = [CAShapeLayer(), CAShapeLayer()]
     var grabbed: SCNNode?
@@ -257,6 +273,7 @@ class VRController: UIViewController {
         left.antialiasingMode = .none
         right.antialiasingMode = .none
         buildMenus()
+        buildCinema()
         dock.scale = SCNVector3(0.75, 0.75, 0.75)
         addScreen()
         CADisplayLink(target: self, selector: #selector(tick)).add(to: .main, forMode: .common)
@@ -264,7 +281,13 @@ class VRController: UIViewController {
 
     // alça fina para arrastar o painel
     func grip(_ y: Float) -> SCNNode {
-        let n = panel(0.22, 0.022, UIColor(white: 1, alpha: 0.55), "grip")
+        // área de toque grande com um risco fino desenhado no meio
+        let size = CGSize(width: 400, height: 90)
+        let pill = UIGraphicsImageRenderer(size: size).image { _ in
+            UIColor(white: 1, alpha: 0.7).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 40, y: 32, width: 320, height: 26), cornerRadius: 13).fill()
+        }
+        let n = panel(0.4, 0.09, pill, "grip")
         n.position = SCNVector3(0, y, 0.02)
         return n
     }
@@ -289,20 +312,8 @@ class VRController: UIViewController {
         direct = s
         vr = false
         view.gestureRecognizers?.forEach { $0.isEnabled = false }
-        let w = view.bounds.width / 2, h = view.bounds.height
-        s.web.frame = CGRect(x: 30, y: 0, width: w - 34, height: h)
+        s.web.frame = view.bounds.insetBy(dx: 50, dy: 0)
         view.addSubview(s.web)
-        // segunda cópia, sem som, para o outro olho
-        let cfg = WKWebViewConfiguration()
-        cfg.allowsInlineMediaPlayback = true
-        cfg.mediaTypesRequiringUserActionForPlayback = []
-        cfg.userContentController.addUserScript(WKUserScript(source: "setInterval(function(){document.querySelectorAll('video').forEach(function(v){v.muted=true;if(v.paused)v.play()})},700)", injectionTime: .atDocumentEnd, forMainFrameOnly: false))
-        if s.web.customUserAgent?.isEmpty == false { cfg.defaultWebpagePreferences.preferredContentMode = .desktop }
-        let t = WKWebView(frame: CGRect(x: w + 4, y: 0, width: w - 34, height: h), configuration: cfg)
-        t.customUserAgent = s.web.customUserAgent
-        if let u = s.web.url { t.load(URLRequest(url: u)) }
-        view.addSubview(t)
-        twin = t
         back.setTitle("✕", for: .normal)
         back.titleLabel?.font = .boldSystemFont(ofSize: 24)
         back.frame = CGRect(x: view.bounds.width - 48, y: 8, width: 44, height: 44)
@@ -315,8 +326,6 @@ class VRController: UIViewController {
         s.web.frame = CGRect(x: 0, y: 0, width: 800, height: 500)
         view.insertSubview(s.web, at: 0)
         back.removeFromSuperview()
-        twin?.removeFromSuperview()
-        twin = nil
         view.gestureRecognizers?.forEach { $0.isEnabled = true }
         direct = nil
         vr = true
@@ -337,6 +346,65 @@ class VRController: UIViewController {
         }
     }
 
+    // sala escura com telão e poltronas; um único vídeo visto pelas duas lentes
+    func buildCinema() {
+        func solid(_ g: SCNGeometry, _ c: UIColor, _ x: Float, _ y: Float, _ z: Float) {
+            g.firstMaterial?.lightingModel = .constant
+            g.firstMaterial?.diffuse.contents = c
+            g.firstMaterial?.isDoubleSided = true
+            let n = SCNNode(geometry: g)
+            n.position = SCNVector3(x, y, z)
+            n.categoryBitMask = 2
+            cinema.addChildNode(n)
+        }
+        solid(SCNSphere(radius: 9), UIColor(red: 0.04, green: 0.02, blue: 0.03, alpha: 1), 0, 0, 0)
+        solid(SCNBox(width: 3.4, height: 2, length: 0.02, chamferRadius: 0), UIColor(white: 0.16, alpha: 1), 0, 0.25, -3.04)
+        for x in [Float(-2.1), 2.1] {
+            solid(SCNBox(width: 0.6, height: 2.6, length: 0.1, chamferRadius: 0.05), UIColor(red: 0.35, green: 0.02, blue: 0.05, alpha: 1), x, 0.2, -3)
+        }
+        for row in 0..<3 {
+            for i in -3...3 {
+                solid(SCNBox(width: 0.45, height: 0.45, length: 0.14, chamferRadius: 0.1), UIColor(red: 0.22, green: 0.03, blue: 0.05, alpha: 1), Float(i) * 0.55, -1.15 - Float(row) * 0.05, -1.1 - Float(row) * 0.55)
+            }
+        }
+        film.position = SCNVector3(0, 0.25, -3)
+        film.categoryBitMask = 2
+        (film.geometry as? SCNPlane)?.cornerRadius = 0
+        cinema.addChildNode(film)
+        cinema.addChildNode(key("Play / Pausa", "play", 0.3, -0.34, -0.55))
+        cinema.addChildNode(key("Pular anúncio", "pular", 0.3, 0, -0.55))
+        cinema.addChildNode(key("Sair do cinema", "sairCinema", 0.3, 0.34, -0.55, blue))
+        for n in cinema.childNodes where n.geometry is SCNPlane && n.name != "film" { n.position.z = -1.2 }
+        cinema.isHidden = true
+        left.scene.rootNode.addChildNode(cinema)
+    }
+
+    func enterCinema(_ s: Screen) {
+        exitFull()
+        guard let pov = left.pointOfView else { return }
+        cine = s
+        active = s
+        place(cinema, 0, 0, 0)
+        cinema.simdPosition = pov.simdWorldPosition
+        cinema.isHidden = false
+        (screens.map { $0.node } + [dock, keys, hub]).forEach { $0.isHidden = true }
+        film.geometry?.firstMaterial?.diffuse.contents = s.page.geometry?.firstMaterial?.diffuse.contents
+        s.onFrame = { [weak self] img in
+            guard let self = self, let plane = self.film.geometry as? SCNPlane else { return }
+            plane.height = 3.2 * img.size.height / img.size.width
+            plane.firstMaterial?.diffuse.contents = img
+        }
+    }
+
+    func exitCinema() {
+        guard let s = cine else { return }
+        s.onFrame = nil
+        cine = nil
+        cinema.isHidden = true
+        screens.forEach { $0.node.isHidden = false }
+        dock.isHidden = false
+    }
+
     func buildMenus() {
         let apps: [(String, String, UIColor)] = [("Google", "magnifyingglass", blue), ("YouTube", "play.fill", .systemRed), ("Twitch", "bubble.left.fill", .systemPurple), ("Kick", "k.square.fill", .systemGreen), ("Jogos", "gamecontroller.fill", .systemIndigo), ("Insta", "camera.fill", .systemPink),
             ("Teclado", "keyboard", .systemPurple), ("Voltar", "arrow.left", glass), ("Nova", "plus", .systemGreen), ("Centro", "scope", .systemOrange), ("Lentes", "eyeglasses", glass), ("VR", "visionpro", glass), ("Leve", "bolt.fill", .systemTeal)]
@@ -355,7 +423,7 @@ class VRController: UIViewController {
         field.position = SCNVector3(0, 0.1, 0.02)
         keys.addChildNode(field)
         keys.isHidden = true
-        dock.addChildNode(grip(-0.105))
+        dock.addChildNode(grip(-0.13))
         hub.addChildNode(panel(0.9, 0.5, glass, "base"))
         hub.addChildNode(key("GAME HUB", "base", 0.45, 0, 0.18, .clear))
         for (i, g) in [("Ping-pong", "circle.fill"), ("Blocos", "cube.fill"), ("Sinuca", "8.circle.fill")].enumerated() {
@@ -487,7 +555,7 @@ class VRController: UIViewController {
         s.load("https://www.google.com")
         left.scene.rootNode.addChildNode(s.node)
         screens.append(s)
-        s.onBlocked = { [weak self] in self?.toast("Este vídeo bloqueia a cópia: toque em Cinema VR") }
+        s.onBlocked = { [weak self] in self?.toast("Este vídeo bloqueia a cópia: use Ver em 2D") }
         active = s
         side(s, 0)
         toast("Telas abertas: \(screens.count) de 3")
@@ -504,6 +572,7 @@ class VRController: UIViewController {
     }
 
     func recenter() {
+        exitCinema()
         exitFull()
         for (i, s) in screens.enumerated() {
             s.pinned = false
@@ -539,7 +608,8 @@ class VRController: UIViewController {
                     guard let w = get(.wrist), let a = get(t), let b = get(m) else { return nil }
                     return hypot(a.x - w.x, a.y - w.y) > hypot(b.x - w.x, b.y - w.y) * 1.15
                 }
-                if open(.indexTip, .indexPIP) == true && open(.middleTip, .middlePIP) == false && open(.ringTip, .ringPIP) != true { pointer = get(.indexTip) }
+                let apart = get(.thumbTip).flatMap { t in get(.indexTip).map { hypot($0.x - t.x, $0.y - t.y) } } ?? 999
+                if apart > 70 && open(.indexTip, .indexPIP) == true && open(.middleTip, .middlePIP) == false && open(.ringTip, .ringPIP) != true { pointer = get(.indexTip) }
                 if let a = get(.thumbTip), let b = get(.indexTip), let c = get(.wrist), let d = get(.indexMCP) {
                     point = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
                     ratio = hypot(a.x - b.x, a.y - b.y) / max(hypot(c.x - d.x, c.y - d.y), 1)
@@ -598,7 +668,7 @@ class VRController: UIViewController {
             target = left.hitTest(now, options: [.categoryBitMask: 1]).first?.node
             grabbed = nil
             if let n = target, n.name == "bar" { moving = screens.first { $0.node === n.parent } }
-            if let n = target, n.name == "grip" { grabbed = n.parent }
+            if let n = target, n.name == "grip" || (n.name == "base" && (n.parent === dock || n.parent === hub)) { grabbed = n.parent }
         } else if pinching {
             // só solta após dois quadros com a mão aberta
             opened = ratio > 0.6 ? opened + 1 : 0
@@ -661,10 +731,11 @@ class VRController: UIViewController {
 
     func press(_ p: CGPoint) {
         guard let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, let name = h.node.name else { return }
-        let owner = screens.first { $0.node === h.node.parent }
+        let owner = screens.first { $0.node === h.node.parent } ?? (h.node.parent === cinema ? cine : nil)
         if let o = owner { active = o }
         h.node.runAction(.sequence([.scale(to: 0.92, duration: 0.07), .scale(to: 1, duration: 0.1)]))
         if name.hasPrefix("k") { type(text + String(name.dropFirst())); return }
+        if screens.isEmpty && ["Google", "YouTube", "Twitch", "Kick", "Insta"].contains(name) { addScreen() }
         switch name {
         case "web":
             let x = (h.localCoordinates.x / 1.12 + 0.5) * 800
@@ -692,6 +763,8 @@ class VRController: UIViewController {
                 o.web.reload()
                 toast(o.desktop ? "Modo computador" : "Modo celular")
             }
+        case "cinema": if let o = owner { enterCinema(o) }
+        case "sairCinema": exitCinema()
         case "direto": if let s = owner { showDirect(s) }
         case "Insta": active?.load("https://www.instagram.com")
         case "Teclado": keys.isHidden.toggle()
@@ -714,7 +787,7 @@ class VRController: UIViewController {
         case "go": submit()
         case "Parede": if let s = owner { pin(s) }
         case "Fechar":
-            if let s = owner, screens.count > 1 {
+            if let s = owner {
                 exitFull()
                 s.web.removeFromSuperview()
                 s.node.removeFromParentNode()
@@ -803,11 +876,11 @@ class VRController: UIViewController {
         // a tela em uso atualiza rápido, as outras devagar e só quando visíveis
         // durante a pinça, a tela responde mais rápido
         if ticks % ((pinching ? 2 : 4) * slow) == 0, let a = active, visible(a) { a.refresh() }
-        if ticks % (20 * slow) == 0 {
+        if ticks % (20 * slow) == 0 && !screens.isEmpty {
             let o = screens[(ticks / (20 * slow)) % screens.count]
             if o !== active && !o.node.isHidden && visible(o) { o.refresh() }
         }
-        if ticks % (light ? 6 : 3) == 0, let a = active, !a.node.isHidden { a.frameVideo() }
+        if ticks % (light ? 6 : 3) == 0, let a = cine ?? active, cine != nil || !a.node.isHidden { a.frameVideo() }
         gamepad()
         var x: Float?
         if let p = hand, let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, h.node === pong.pad { x = Float(h.localCoordinates.x) }
