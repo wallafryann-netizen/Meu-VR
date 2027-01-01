@@ -6,6 +6,7 @@ import Vision
 import AVFoundation
 import GameController
 import MediaPlayer
+import Network
 import PhotosUI
 
 @main
@@ -87,7 +88,7 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
         // toca no botão "pular anúncio" quando ele aparecer
-        let skip = "setInterval(function(){var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click()},300)"
+        let skip = "setInterval(function(){var a=document.querySelector('.ad-showing'),v=document.querySelector('video');if(v){if(a){v.muted=true;v.playbackRate=16;window._ad=1}else if(window._ad){window._ad=0;v.muted=false;v.playbackRate=1}}var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click()},300)"
         cfg.userContentController.addUserScript(WKUserScript(source: skip, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         cfg.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
         // se o iOS pausar este vídeo porque outro começou, tenta retomar
@@ -113,6 +114,11 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
     var full = false
     let video = panel(1, 1, UIColor.black, "video")
     var videoBusy = false
+    var theaterOff = ""
+    var theater: Bool {
+        let u = web.url?.absoluteString ?? ""
+        return u.contains("/watch") && u != theaterOff
+    }
     var misses = 0
     var onFrame: ((UIImage) -> Void)?
     let pcButton = circleButton("desktopcomputer", "pc", -0.046, -0.42)
@@ -178,7 +184,7 @@ final class Screen: NSObject, WKNavigationDelegate, WKUIDelegate {
             let n = a.dropFirst().map { CGFloat(($0 as? NSNumber)?.doubleValue ?? 0) }
             var w = n[2] * 1.12, h = n[3] * 0.7
             var x = (n[0] - 0.5) * 1.12, y = (0.5 - n[1]) * 0.7
-            if self.full {
+            if self.full || self.theater {
                 let ratio = w / max(h, 0.01)
                 w = min(1.12, 0.7 * ratio)
                 h = w / ratio
@@ -245,6 +251,9 @@ class VRController: UIViewController {
     let hub = SCNNode()
     let pong = Pong()
     var tip: CGPoint?
+    var knuckle: CGPoint?
+    var online = true
+    let network = NWPathMonitor()
     var direct: Screen?
     let cinema = SCNNode()
     let film = panel(3.2, 1.8, UIColor.black, "film")
@@ -255,7 +264,7 @@ class VRController: UIViewController {
     let music = SCNNode()
     let song = panel(0.6, 0.09, UIColor.clear, "base")
     let player = MPMusicPlayerController.systemMusicPlayer
-    let hints = ["play": "Play / Pausa", "pular": "Pular anúncio", "som": "Ativar som", "cinema": "Cinema VR", "direto": "Ver em 2D", "pc": "Modo PC", "opaco": "Transparência", "Parede": "Fixar na parede", "menor": "Diminuir", "maior": "Aumentar", "Cheia": "Tela cheia", "Fechar": "Fechar"]
+    let hints = ["Google": "Google", "YouTube": "YouTube", "Twitch": "Twitch", "Kick": "Kick", "Jogos": "Jogos", "Insta": "Instagram", "Teclado": "Teclado", "Voltar": "Voltar", "Nova": "Nova tela", "Centro": "Centralizar", "Lentes": "Lentes", "VR": "Sair do VR", "Música": "Música", "Desenho": "Desenho", "escolher": "Escolher música", "play": "Play / Pausa", "pular": "Pular anúncio", "som": "Ativar som", "cinema": "Cinema VR", "direto": "Ver em 2D", "pc": "Modo PC", "opaco": "Transparência", "Parede": "Fixar na parede", "menor": "Diminuir", "maior": "Aumentar", "Cheia": "Tela cheia", "Fechar": "Fechar"]
     var grabbed: SCNNode?
     let keys = SCNNode()
     let field = panel(0.9, 0.09, UIColor.black, "field")
@@ -266,7 +275,7 @@ class VRController: UIViewController {
     var placed = false
     var ticks = 0
     var lens = 1
-    let status = panel(0.46, 0.06, UIColor.clear, "base")
+    let status = panel(0.34, 0.06, UIColor.clear, "base")
     var frames = 0
     var since = 0.0
     var light = false
@@ -303,10 +312,9 @@ class VRController: UIViewController {
             view.addSubview(box)
         }
         for (box, glow) in zip(boxes, glows) {
-            let skin = UIColor(red: 0.1, green: 0.14, blue: 0.22, alpha: 1).cgColor
-            glow.fillColor = skin
-            glow.strokeColor = skin
-            glow.opacity = 0.4
+            glow.fillColor = nil
+            glow.strokeColor = UIColor(red: 0.6, green: 0.85, blue: 1, alpha: 0.8).cgColor
+            glow.lineWidth = 1.5
             glow.lineCap = .round
             glow.lineJoin = .round
             box.layer.addSublayer(glow)
@@ -340,15 +348,18 @@ class VRController: UIViewController {
         try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
         buildMenus()
-        status.position = SCNVector3(0, 0.12, 0.02)
+        status.position = SCNVector3(-0.67, 0, 0.025)
         dock.addChildNode(status)
         buildCinema()
+        network.pathUpdateHandler = { [weak self] p in DispatchQueue.main.async { self?.online = p.status == .satisfied } }
+        network.start(queue: queue)
         music.addChildNode(panel(0.72, 0.3, glass, "base"))
         song.position = SCNVector3(0, 0.07, 0.02)
         music.addChildNode(song)
-        for (i, b) in [("backward.fill", "anterior"), ("playpause.fill", "tocar"), ("forward.fill", "proxima"), ("xmark", "fecharMusica")].enumerated() {
-            music.addChildNode(circleButton(b.0, b.1, (Float(i) - 1.5) * 0.14, -0.06))
+        for (i, b) in [("backward.fill", "anterior"), ("playpause.fill", "tocar"), ("forward.fill", "proxima"), ("magnifyingglass", "escolher"), ("xmark", "fecharMusica")].enumerated() {
+            music.addChildNode(circleButton(b.0, b.1, (Float(i) - 2) * 0.13, -0.06))
         }
+        music.addChildNode(grip(-0.2))
         music.isHidden = true
         left.scene.rootNode.addChildNode(music)
         dock.scale = SCNVector3(0.75, 0.75, 0.75)
@@ -371,33 +382,25 @@ class VRController: UIViewController {
 
     // contorno luminoso da mão
     func aura(_ fingers: [[CGPoint]]) {
-        let hand = UIBezierPath(), ray = UIBezierPath()
-        var width: CGFloat = 16
-        if fingers.count == 5, fingers.allSatisfy({ $0.count > 1 }) {
-            let palm = fingers.map { $0[1] }
-            let wrist = fingers[2][0]
-            width = max(hypot(palm[2].x - wrist.x, palm[2].y - wrist.y) * 0.27, 8)
-            hand.move(to: wrist)
-            palm.forEach { hand.addLine(to: $0) }
-            hand.close()
-            for f in fingers {
-                hand.move(to: f[1])
-                f.dropFirst(2).forEach { hand.addLine(to: $0) }
-            }
-            let t = fingers[0][fingers[0].count - 1], i = fingers[1][fingers[1].count - 1]
-            let m = CGPoint(x: (t.x + i.x) / 2, y: (t.y + i.y) / 2)
-            let len = max(hypot(m.x - wrist.x, m.y - wrist.y), 1)
-            let d = CGPoint(x: (m.x - wrist.x) / len, y: (m.y - wrist.y) / len)
-            ray.append(UIBezierPath(ovalIn: CGRect(x: m.x - 6, y: m.y - 6, width: 12, height: 12)))
-            ray.move(to: CGPoint(x: m.x + d.x * 14, y: m.y + d.y * 14))
-            ray.addLine(to: CGPoint(x: m.x + d.x * 120, y: m.y + d.y * 120))
+        let lines = UIBezierPath()
+        for f in fingers where f.count > 1 {
+            lines.move(to: f[0])
+            f.dropFirst().forEach { lines.addLine(to: $0) }
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        glows.forEach {
-            $0.lineWidth = width
-            $0.path = hand.cgPath
+        glows.forEach { $0.path = lines.cgPath }
+        CATransaction.commit()
+    }
+
+    func drawRay() {
+        let ray = UIBezierPath()
+        if let k = knuckle, let p = hand {
+            ray.move(to: k)
+            ray.addLine(to: p)
         }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         rays.forEach { $0.path = ray.cgPath }
         CATransaction.commit()
     }
@@ -504,9 +507,11 @@ class VRController: UIViewController {
     func buildMenus() {
         let apps: [(String, String, UIColor)] = [("Google", "magnifyingglass", blue), ("YouTube", "play.fill", .systemRed), ("Twitch", "bubble.left.fill", .systemPurple), ("Kick", "k.square.fill", .systemGreen), ("Jogos", "gamecontroller.fill", .systemIndigo), ("Insta", "camera.fill", .systemPink),
             ("Teclado", "keyboard", .systemPurple), ("Voltar", "arrow.left", glass), ("Nova", "plus", .systemGreen), ("Centro", "scope", .systemOrange), ("Lentes", "eyeglasses", glass), ("VR", "visionpro", glass), ("Música", "music.note", .systemRed), ("Desenho", "photo", .systemBrown)]
-        dock.addChildNode(panel(1.55, 0.15, glass, "base"))
+        dock.addChildNode(panel(1.72, 0.13, glass, "base"))
         for (i, a) in apps.enumerated() {
-            dock.addChildNode(key(a.0, a.0, 0.1, (Float(i) - 6.5) * 0.107, 0, a.2, a.1, 0.11))
+            let b = panel(0.082, 0.082, roundIcon(a.1, a.2 == glass ? .darkGray : a.2), a.0)
+            b.position = SCNVector3(-0.42 + Float(i) * 0.093, 0, 0.025)
+            dock.addChildNode(b)
         }
         for (r, row) in ["qwertyuiop", "asdfghjklç", "zxcvbnm.-@"].enumerated() {
             for (i, c) in row.enumerated() {
@@ -548,6 +553,9 @@ class VRController: UIViewController {
     func runAR() {
         let config = ARWorldTrackingConfiguration()
         config.planeDetection = [.vertical]
+        if !light && ARWorldTrackingConfiguration.supportsFrameSemantics(.personSegmentation) {
+            config.frameSemantics = .personSegmentation
+        }
         left.preferredFramesPerSecond = light ? 30 : 60
         right.preferredFramesPerSecond = light ? 30 : 60
         left.session.run(config)
@@ -707,7 +715,7 @@ class VRController: UIViewController {
                 let apart = get(.thumbTip).flatMap { t in get(.indexTip).map { hypot($0.x - t.x, $0.y - t.y) } } ?? 999
                 if apart > 70 && open(.indexTip, .indexPIP) == true && open(.middleTip, .middlePIP) == false && open(.ringTip, .ringPIP) != true { pointer = get(.indexTip) }
                 if let a = get(.thumbTip), let b = get(.indexTip), let c = get(.wrist), let d = get(.indexMCP) {
-                    point = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+                    point = d
                     ratio = hypot(a.x - b.x, a.y - b.y) / max(hypot(c.x - d.x, c.y - d.y), 1)
                 }
             }
@@ -715,7 +723,8 @@ class VRController: UIViewController {
                 self.detecting = false
                 self.aura(fingers)
                 if !self.pinching, let t = pointer {
-                    self.scroll(t)
+                    self.knuckle = t
+                    self.scroll(self.aim(t))
                 } else {
                     self.tip = nil
                     self.update(point, ratio)
@@ -738,15 +747,18 @@ class VRController: UIViewController {
 
     func update(_ point: CGPoint?, _ ratio: CGFloat) {
         let time = CACurrentMediaTime()
-        guard let p = point else {
+        guard let k = point else {
             if time - lastSeen > 0.5 {
                 if pinching { letGo() }
                 pinching = false
                 hand = nil
+                knuckle = nil
             }
             return
         }
         lastSeen = time
+        knuckle = k
+        let p = aim(k)
         let old = hand ?? p
         let k = min(max(hypot(p.x - old.x, p.y - old.y) / 40, 0.25), 0.85)
         let now = CGPoint(x: old.x + (p.x - old.x) * k, y: old.y + (p.y - old.y) * k)
@@ -765,7 +777,7 @@ class VRController: UIViewController {
             target = left.hitTest(aim, options: [.categoryBitMask: 1]).first?.node
             grabbed = nil
             if let n = target, n.name == "bar" { moving = screens.first { $0.node === n.parent } }
-            if let n = target, n.name == "grip" || (n.name == "base" && (n.parent === dock || n.parent === hub)) { grabbed = n.parent }
+            if let n = target, n.name == "grip" || (n.name == "base" && (n.parent === dock || n.parent === hub || n.parent === music)) { grabbed = n.parent }
         } else if pinching {
             // só solta após dois quadros com a mão aberta
             opened = ratio > 0.6 ? opened + 1 : 0
@@ -846,6 +858,12 @@ class VRController: UIViewController {
         present(picker, animated: true)
     }
 
+    // amplia o movimento: a mão fica embaixo e o fio alcança a tela toda
+    func aim(_ k: CGPoint) -> CGPoint {
+        let w = left.bounds.width, h = left.bounds.height
+        return CGPoint(x: min(max(w / 2 + (k.x - w / 2) * 1.8, 0), w), y: min(max(h / 2 + (k.y - h * 0.72) * 1.8, 0), h))
+    }
+
     func press(_ p: CGPoint) {
         guard let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, let name = h.node.name else { return }
         let owner = screens.first { $0.node === h.node.parent } ?? (h.node.parent === cinema ? cine : nil)
@@ -854,6 +872,11 @@ class VRController: UIViewController {
         if name.hasPrefix("k") { type(text + String(name.dropFirst())); return }
         if screens.isEmpty && ["Google", "YouTube", "Twitch", "Kick", "Insta"].contains(name) { addScreen() }
         switch name {
+        case "web" where active?.theater == true:
+            active?.theaterOff = active?.web.url?.absoluteString ?? ""
+            active?.video.isHidden = true
+            active?.js("window._lt=-1")
+            toast("Página visível")
         case "web" where active?.image == nil:
             let x = (h.localCoordinates.x / 1.12 + 0.5) * 800
             let y = (0.5 - h.localCoordinates.y / 0.7) * 500
@@ -891,10 +914,17 @@ class VRController: UIViewController {
             showSong()
         case "anterior": player.skipToPreviousItem()
         case "proxima": player.skipToNextItem()
+        case "escolher":
+            exitFull()
+            vr = false
+            let picker = MPMediaPickerController(mediaTypes: .music)
+            picker.delegate = self
+            picker.showsCloudItems = true
+            present(picker, animated: true)
         case "fecharMusica": music.isHidden = true
         case "Desenho": pickPhoto()
         case "som": owner?.js("try{navigator.audioSession.type='ambient'}catch(e){};document.querySelectorAll('video').forEach(function(v){v.muted=false;v.volume=1;window._want=true;v.play()})")
-        case "pular": owner?.js("var v=document.querySelector('video');if(v&&document.querySelector('.ad-showing'))v.currentTime=v.duration;var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click()")
+        case "pular": owner?.js("var a=document.querySelector('.ad-showing'),v=document.querySelector('video');if(v){if(a){v.muted=true;v.playbackRate=16;window._ad=1}else if(window._ad){window._ad=0;v.muted=false;v.playbackRate=1}}var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');if(b)b.click()")
         case "pc":
             if let o = owner {
                 o.desktop.toggle()
@@ -1012,9 +1042,9 @@ class VRController: UIViewController {
             let f = DateFormatter()
             f.dateFormat = "HH:mm"
             let level = UIDevice.current.batteryLevel
-            let text = f.string(from: Date()) + (level < 0 ? "" : "  •  \(Int(level * 100))%") + (fps > 0 ? "  •  \(fps) fps" : "")
+            let text = f.string(from: Date()) + (online ? "   Wi-Fi" : "   sem rede") + (level < 0 ? "" : "   \(Int(level * 100))%")
             if !music.isHidden { showSong() }
-            status.geometry?.firstMaterial?.diffuse.contents = art(690, 90, text, nil, glass)
+            status.geometry?.firstMaterial?.diffuse.contents = art(510, 90, text, nil, .clear)
         }
         guard let frame = left.session.currentFrame else { return }
         ticks += 1
@@ -1036,6 +1066,7 @@ class VRController: UIViewController {
             let list = cine.map { [$0] } ?? screens.filter { !$0.node.isHidden && visible($0) }
             list.forEach { $0.frameVideo() }
         }
+        drawRay()
         gamepad()
         var x: Float?
         if !pong.node.isHidden, let p = hand, let h = left.hitTest(p, options: [.categoryBitMask: 1]).first, h.node === pong.pad { x = Float(h.localCoordinates.x) }
@@ -1075,5 +1106,18 @@ extension VRController: PHPickerViewControllerDelegate {
                 plane.firstMaterial?.diffuse.contents = img
             }
         }
+    }
+}
+
+extension VRController: MPMediaPickerControllerDelegate {
+    func mediaPicker(_ picker: MPMediaPickerController, didPickMediaItems collection: MPMediaItemCollection) {
+        player.setQueue(with: collection)
+        player.play()
+        mediaPickerDidCancel(picker)
+        showSong()
+    }
+    func mediaPickerDidCancel(_ picker: MPMediaPickerController) {
+        picker.dismiss(animated: true)
+        vr = true
     }
 }
