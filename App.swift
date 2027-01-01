@@ -747,7 +747,7 @@ class VRController: UIViewController {
 
     func update(_ point: CGPoint?, _ ratio: CGFloat) {
         let time = CACurrentMediaTime()
-        guard let k = point else {
+        guard let raw = point else {
             if time - lastSeen > 0.5 {
                 if pinching { letGo() }
                 pinching = false
@@ -757,8 +757,8 @@ class VRController: UIViewController {
             return
         }
         lastSeen = time
-        knuckle = k
-        let p = aim(k)
+        knuckle = raw
+        let p = aim(raw)
         let old = hand ?? p
         let k = min(max(hypot(p.x - old.x, p.y - old.y) / 40, 0.25), 0.85)
         let now = CGPoint(x: old.x + (p.x - old.x) * k, y: old.y + (p.y - old.y) * k)
